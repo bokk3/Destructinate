@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0f172a" />
+    <title>DESTRUCTINATE — 3D Superhero City-Smasher</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <!-- Floating +XP Popup Pool -->
+      <div id="xp-popup-layer" aria-hidden="true"></div>
+
+      <!-- Top Arcade HUD -->
+      <header id="hud-top">
+        <div class="hud-score-card">
+          <div class="hud-score-row">
+            <span id="hud-level" class="hud-level-badge">LV.1</span>
+            <span id="hud-score" class="hud-score-val">0</span>
+          </div>
+          <div class="hud-xp-track">
+            <div id="hud-xp-fill" class="hud-xp-fill"></div>
+          </div>
+          <div id="hud-buildings" class="hud-sub-stat">0 COLLAPSED</div>
+        </div>
+
+        <div id="hud-timer-pill" class="hud-timer-pill">
+          <span id="hud-timer">2:00</span>
+          <span id="hud-time-bonus" class="hud-time-bonus">+8s</span>
+        </div>
+
+        <div class="hud-actions">
+          <button id="btn-mode" class="hud-pill-btn" type="button">BLITZ</button>
+          <button id="btn-new-city" class="hud-pill-btn" type="button">NEW CITY</button>
+          <button id="btn-leaderboard" class="hud-pill-btn hud-trophy-btn" type="button">
+            TOP 25
+          </button>
+          <button id="btn-mute" class="hud-pill-btn" type="button">SOUND</button>
+        </div>
+      </header>
+
+      <!-- Combo Multiplier Card -->
+      <div id="combo-card" aria-live="polite">
+        <div id="combo-mult" class="combo-mult">x1.0</div>
+        <div id="combo-count" class="combo-count">0 HIT COMBO!</div>
+        <div class="combo-bar-track">
+          <div id="combo-bar-fill" class="combo-bar-fill"></div>
+        </div>
+      </div>
+
+      <!-- Level-Up Celebratory Banner -->
+      <div id="levelup-banner" aria-live="assertive">
+        <div id="levelup-title" class="levelup-title">LEVEL 2 HERO UPGRADE!</div>
+        <div class="levelup-sub">+PUNCH RADIUS · +SUPER JUMP · +KNOCKBACK · +SPEED</div>
+      </div>
+
+      <!-- Run Summary + Career Profile + Top 25 Leaderboard Modal -->
+      <div id="run-summary-card" role="dialog" aria-modal="true" aria-label="Score and Leaderboard">
+        <div class="modal-header">
+          <div class="modal-tabs" role="tablist">
+            <button id="tab-summary" class="modal-tab active" type="button" role="tab">
+              SUMMARY
+            </button>
+            <button id="tab-leaderboard" class="modal-tab" type="button" role="tab">
+              TOP 25
+            </button>
+          </div>
+          <button id="btn-close-modal" class="modal-close-btn" type="button" aria-label="Close">
+            ✕
+          </button>
+        </div>
+
+        <div id="tab-panel-summary" class="modal-panel active">
+          <div id="summary-kicker" class="summary-kicker">CARNAGE BLITZ COMPLETE</div>
+          <div id="summary-score" class="summary-score">0</div>
+          <div id="summary-rank-pill" class="summary-rank-pill">READY TO SMASH</div>
+
+          <div class="summary-grid">
+            <div class="summary-stat">
+              <span class="stat-label">MAX COMBO</span>
+              <span id="summary-combo" class="stat-val">0x</span>
+            </div>
+            <div class="summary-stat">
+              <span class="stat-label">COLLAPSED</span>
+              <span id="summary-buildings" class="stat-val">0</span>
+            </div>
+            <div class="summary-stat">
+              <span class="stat-label">RUN LEVEL</span>
+              <span id="summary-level" class="stat-val">LV.1</span>
+            </div>
+            <div class="summary-stat">
+              <span class="stat-label">CITY SEED</span>
+              <span id="summary-seed" class="stat-val">#0</span>
+            </div>
+          </div>
+
+          <div class="handle-row">
+            <label class="handle-label" for="handle-input">HERO CALLSIGN</label>
+            <div class="handle-controls">
+              <input
+                id="handle-input"
+                type="text"
+                maxlength="20"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="HERO-01"
+              />
+              <button id="btn-save-handle" class="handle-save-btn" type="button">SAVE</button>
+            </div>
+          </div>
+
+          <div id="career-stats" class="career-strip">CAREER LV.1 · 0 XP · BEST 0</div>
+
+          <div class="summary-actions">
+            <button id="btn-submit-current" class="summary-btn accent" type="button">
+              SUBMIT CURRENT SCORE
+            </button>
+            <button id="btn-play-again" class="summary-btn primary" type="button">
+              PLAY AGAIN (NEW CITY)
+            </button>
+            <button id="btn-play-same-seed" class="summary-btn secondary" type="button">
+              REPLAY SAME SEED
+            </button>
+            <button id="btn-switch-sandbox" class="summary-btn secondary" type="button">
+              FREE ROAM SANDBOX
+            </button>
+          </div>
+        </div>
+
+        <div id="tab-panel-leaderboard" class="modal-panel">
+          <div class="lb-toolbar">
+            <span id="leaderboard-status" class="lb-status">GLOBAL TOP 25</span>
+            <button id="btn-refresh-lb" class="lb-refresh-btn" type="button">REFRESH</button>
+          </div>
+          <div id="leaderboard-scroll" class="lb-scroll allow-touch-scroll">
+            <div id="leaderboard-list" class="lb-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Compact Dev Telemetry -->
+      <div id="debug-overlay" aria-live="polite">
+        <span id="telemetry-text">60 FPS · Draws 0</span>
+      </div>
+
+      <div id="touch-ui">
+        <div id="joystick-base" aria-hidden="true">
+          <div id="joystick-knob"></div>
+        </div>
+
+        <div id="action-cluster">
+          <button id="btn-dash" class="action-btn btn-dash" type="button" aria-label="Dash">
+            <span class="btn-title">DASH</span>
+            <span class="btn-sub">SHIFT</span>
+          </button>
+
+          <button id="btn-punch" class="action-btn btn-punch" type="button" aria-label="Punch or Slam">
+            <span id="btn-punch-label" class="btn-title">PUNCH</span>
+            <span class="btn-sub">CLICK</span>
+          </button>
+
+          <button id="btn-jump" class="action-btn btn-jump" type="button" aria-label="Jump or Wall Kick">
+            <svg class="charge-ring-svg" viewBox="0 0 84 84" aria-hidden="true">
+              <circle class="charge-ring-bg" cx="42" cy="42" r="36" />
+              <circle id="jump-charge-circle" class="charge-ring-fg" cx="42" cy="42" r="36" />
+            </svg>
+            <span id="btn-jump-label" class="btn-title">JUMP</span>
+            <span class="btn-sub">HOLD</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="controls-hint">
+        WASD: Move · Space (Hold=Super / Wall=Kick) · Shift: Dash · Click: Punch / Air Slam
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

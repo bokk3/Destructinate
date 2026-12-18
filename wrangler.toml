@@ -1,0 +1,21 @@
+name = "destructinate"
+main = "worker/index.ts"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+routes = [
+  { pattern = "destroy.truyens.pro", custom_domain = true }
+]
+
+assets = { directory = "./dist", binding = "ASSETS" }
+
+[[d1_databases]]
+binding = "DB"
+database_name = "destructinate-db"
+database_id = "d220ea55-10bb-46fd-a623-1e42425c2348"
+migrations_dir = "migrations"
+
+# Optional Free-Tier KV cache for top leaderboard reads:
+# [[kv_namespaces]]
+# binding = "LEADERBOARD_KV"
+# id = "00000000000000000000000000000000"
