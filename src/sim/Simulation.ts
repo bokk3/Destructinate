@@ -64,7 +64,7 @@ export class Simulation {
   readonly waveDistLeft = new Float32Array(MAX_WAVES);
   private waveCursor = 0;
 
-  private readonly queryScratch = new Int32Array(256);
+  private readonly queryScratch = new Int32Array(2048);
   private readonly impactScratch: Vec3Tuple = [0, 0, 0];
   private readonly centerScratch: [number, number] = [0, 0];
   private readonly trafficHitScratch: TrafficHitResult = {
@@ -235,7 +235,10 @@ export class Simulation {
       this.queryScratch
     );
     if (expRes.xpEarned > 0) {
-      this.awardXp(expRes.xpEarned, Math.max(2, expRes.hitCount));
+      this.awardXp(
+        expRes.xpEarned,
+        Math.max(2, Math.min(14, Math.ceil(expRes.hitCount * 0.25)))
+      );
     }
 
     const collapseXp = this.city.stepCollapses(
@@ -351,6 +354,10 @@ export class Simulation {
     this.state.nearestBuildingId = bestId;
     this.state.nearestBuildingIntegrity =
       bestId >= 0 ? this.city.getBuildingMinFloorIntegrity(bestId) : 1;
+  }
+
+  private comboStepsFromHits(hitCount: number): number {
+    return Math.max(1, Math.min(12, Math.ceil(hitCount * 0.25)));
   }
 
   private awardXp(xpGain: number, comboSteps: number): void {
@@ -488,7 +495,7 @@ export class Simulation {
         this.queryScratch
       );
       if (res.xpEarned > 0) {
-        this.awardXp(res.xpEarned, res.hitCount);
+        this.awardXp(res.xpEarned, this.comboStepsFromHits(res.hitCount));
       }
 
       this.applyTrafficHit(
@@ -687,7 +694,7 @@ export class Simulation {
       this.queryScratch
     );
     if (kickDamage.xpEarned > 0) {
-      this.awardXp(kickDamage.xpEarned, kickDamage.hitCount);
+      this.awardXp(kickDamage.xpEarned, this.comboStepsFromHits(kickDamage.hitCount));
     }
 
     this.wallChainCount = Math.min(8, this.wallChainCount + 1);
@@ -769,7 +776,7 @@ export class Simulation {
             this.queryScratch
           );
           if (res.xpEarned > 0) {
-            this.awardXp(res.xpEarned, res.hitCount);
+            this.awardXp(res.xpEarned, this.comboStepsFromHits(res.hitCount));
           }
 
           this.applyTrafficHit(p.pos[0], p.pos[1] + 1.0, p.pos[2], 13.5, 0, 18, 0);
@@ -822,7 +829,7 @@ export class Simulation {
               this.queryScratch
             );
             if (result.xpEarned > 0) {
-              this.awardXp(result.xpEarned, result.hitCount);
+              this.awardXp(result.xpEarned, this.comboStepsFromHits(result.hitCount));
             }
 
             this.applyTrafficHit(
@@ -942,7 +949,7 @@ export class Simulation {
               this.queryScratch
             );
             if (stompRes.xpEarned > 0) {
-              this.awardXp(stompRes.xpEarned, stompRes.hitCount);
+              this.awardXp(stompRes.xpEarned, this.comboStepsFromHits(stompRes.hitCount));
             }
 
             this.applyTrafficHit(p.pos[0], p.pos[1] + 0.6, p.pos[2], 5.4, 0, 14, 0);
@@ -999,7 +1006,7 @@ export class Simulation {
           );
 
           if (result.xpEarned > 0) {
-            this.awardXp(result.xpEarned, result.hitCount);
+            this.awardXp(result.xpEarned, this.comboStepsFromHits(result.hitCount));
           }
 
           this.applyTrafficHit(
@@ -1261,7 +1268,7 @@ export class Simulation {
           if ((minPenX > 0 && p.vel[0] < 0) || (minPenX < 0 && p.vel[0] > 0)) {
             p.vel[0] = 0;
           }
-          if (!landedOnSurface && this.city.buildingId[cid] >= 0 && hy >= 1.0) {
+          if (!landedOnSurface && this.city.buildingId[cid] >= 0 && hy >= 0.55) {
             this.attachWall(minPenX > 0 ? 1 : -1, 0);
           }
         } else {
@@ -1269,7 +1276,7 @@ export class Simulation {
           if ((minPenZ > 0 && p.vel[2] < 0) || (minPenZ < 0 && p.vel[2] > 0)) {
             p.vel[2] = 0;
           }
-          if (!landedOnSurface && this.city.buildingId[cid] >= 0 && hy >= 1.0) {
+          if (!landedOnSurface && this.city.buildingId[cid] >= 0 && hy >= 0.55) {
             this.attachWall(0, minPenZ > 0 ? 1 : -1);
           }
         }
@@ -1288,7 +1295,7 @@ export class Simulation {
 
       for (let i = 0; i < probeCount; i++) {
         const cid = this.queryScratch[i];
-        if (this.city.buildingId[cid] < 0 || this.city.hy[cid] < 1.0) continue;
+        if (this.city.buildingId[cid] < 0 || this.city.hy[cid] < 0.55) continue;
 
         const cMinY = this.city.cy[cid] - this.city.hy[cid];
         const cMaxY = this.city.cy[cid] + this.city.hy[cid];
@@ -1370,7 +1377,7 @@ export class Simulation {
         this.queryScratch
       );
       if (result.xpEarned > 0) {
-        this.awardXp(result.xpEarned, result.hitCount);
+        this.awardXp(result.xpEarned, this.comboStepsFromHits(result.hitCount));
       }
 
       this.applyTrafficHit(p.pos[0], p.pos[1] + 0.6, p.pos[2], slamRadius, 0, 18, 0);

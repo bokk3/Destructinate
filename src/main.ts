@@ -60,7 +60,7 @@ function computeHitStopMs(
     }
   }
 
-  if (destructionEvents.length >= 4) {
+  if (destructionEvents.length >= 16) {
     return 34;
   }
 
@@ -87,7 +87,7 @@ function main(): void {
   let currentSeed = DEFAULT_WORLD_SEED;
   let currentRunId = generateSafeId();
   let transport = new LocalLoopbackTransport(currentSeed, 'hero-local');
-  let sim = new Simulation(transport.worldSeed, transport.localActorId, 'blitz');
+  let sim = new Simulation(transport.worldSeed, transport.localActorId, 'sandbox');
 
   const [initW, initH] = getViewportSize();
   const perf = new PerformanceScaler(window.devicePixelRatio || 1, initW, initH);

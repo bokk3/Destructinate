@@ -11,7 +11,7 @@ export function computeSafeDpr(rawDpr: number, width: number, height: number): n
   const safeH = Math.max(1, height);
   const capped = Math.min(Math.max(1, rawDpr || 1), MAX_DPR);
   const maxByPixels = Math.sqrt(MAX_FRAMEBUFFER_PIXELS / (safeW * safeH));
-  return Number(Math.max(0.85, Math.min(capped, maxByPixels)).toFixed(2));
+  return Number(Math.max(1.0, Math.min(capped, maxByPixels)).toFixed(2));
 }
 
 export class PerformanceScaler {
@@ -75,8 +75,8 @@ export class PerformanceScaler {
         this.cooldownFrames = 30;
         return false;
       }
-      if (this.currentDpr > 0.85) {
-        this.currentDpr = Math.max(0.85, Number((this.currentDpr - 0.2).toFixed(2)));
+      if (this.currentDpr > 0.9) {
+        this.currentDpr = Math.max(0.9, Number((this.currentDpr - 0.15).toFixed(2)));
         this.cooldownFrames = 45;
         return true;
       }

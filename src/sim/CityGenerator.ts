@@ -2,6 +2,7 @@ import {
   BLOCK_PITCH,
   CELL_SIZE,
   CITY_GRID_RADIUS,
+  MACRO_CELL_SIZE,
   SIDEWALK_HEIGHT,
   SIDEWALK_SIZE,
 } from '../shared/constants';
@@ -426,18 +427,22 @@ function buildModularBuilding(
   buildings: BuildingBlueprint[],
   cells: CellBlueprint[]
 ): void {
-  const halfCell = CELL_SIZE * 0.5;
-  const originX = centerX - (gridW * CELL_SIZE) * 0.5 + halfCell;
-  const originZ = centerZ - (gridD * CELL_SIZE) * 0.5 + halfCell;
+  const subW = gridW * 2;
+  const subD = gridD * 2;
+  const subFloors = floors * 2;
+  const halfSub = CELL_SIZE * 0.5;
+  const subOriginX = centerX - (subW * CELL_SIZE) * 0.5 + halfSub;
+  const subOriginZ = centerZ - (subD * CELL_SIZE) * 0.5 + halfSub;
+  void MACRO_CELL_SIZE;
 
   buildings.push({
     id: buildingId,
     archetype,
-    maxFloors: floors,
-    originX,
-    originZ,
-    gridW,
-    gridD,
+    maxFloors: subFloors,
+    originX: subOriginX,
+    originZ: subOriginZ,
+    gridW: subW,
+    gridD: subD,
   });
 
   const frameColor = TOWER_FRAME_PALETTE[rng.nextInt(0, TOWER_FRAME_PALETTE.length - 1)];
@@ -446,7 +451,7 @@ function buildModularBuilding(
   const accentColor = APT_WALL_PALETTE[rng.nextInt(0, APT_WALL_PALETTE.length - 1)];
   const neonColor = NEON_BILLBOARD_PALETTE[rng.nextInt(0, NEON_BILLBOARD_PALETTE.length - 1)];
 
-  // Track footprint bounds per floor (terraced apartments step inward)
+  // Track footprint bounds per macro 3m floor (terraced apartments step inward)
   let minX = 0;
   let maxX = gridW - 1;
   let minZ = 0;
@@ -469,37 +474,41 @@ function buildModularBuilding(
       }
     }
 
-    const floorCenterY = SIDEWALK_HEIGHT + f * CELL_SIZE + halfCell;
-
-    // If this floor stepped inward, cap the exposed lower terrace cells with Roof slabs
+    // If this macro floor stepped inward, cap exposed lower terrace blocks with 2x2 Roof sub-slabs
     if (f > 0 && (minX !== prevMinX || maxX !== prevMaxX || minZ !== prevMinZ || maxZ !== prevMaxZ)) {
+      const subF = f * 2;
+      const terraceSlabY = SIDEWALK_HEIGHT + subF * CELL_SIZE + 0.22;
       for (let lx = prevMinX; lx <= prevMaxX; lx++) {
         for (let lz = prevMinZ; lz <= prevMaxZ; lz++) {
           const insideCurrent = lx >= minX && lx <= maxX && lz >= minZ && lz <= maxZ;
           const onPrevPerimeter =
             lx === prevMinX || lx === prevMaxX || lz === prevMinZ || lz === prevMaxZ;
           if (!insideCurrent && onPrevPerimeter) {
-            const wx = originX + lx * CELL_SIZE;
-            const wz = originZ + lz * CELL_SIZE;
-            cells.push(
-              makeCell(
-                CellKind.Roof,
-                buildingId,
-                f,
-                lx,
-                lz,
-                wx,
-                SIDEWALK_HEIGHT + f * CELL_SIZE + 0.28,
-                wz,
-                halfCell,
-                0.28,
-                halfCell,
-                0,
-                frameColor,
-                2,
-                45
-              )
-            );
+            for (let dx = 0; dx < 2; dx++) {
+              for (let dz = 0; dz < 2; dz++) {
+                const subLx = lx * 2 + dx;
+                const subLz = lz * 2 + dz;
+                cells.push(
+                  makeCell(
+                    CellKind.Roof,
+                    buildingId,
+                    subF,
+                    subLx,
+                    subLz,
+                    subOriginX + subLx * CELL_SIZE,
+                    terraceSlabY,
+                    subOriginZ + subLz * CELL_SIZE,
+                    halfSub,
+                    0.22,
+                    halfSub,
+                    0,
+                    frameColor,
+                    2,
+                    12
+                  )
+                );
+              }
+            }
           }
         }
       }
@@ -526,9 +535,6 @@ function buildModularBuilding(
           continue;
         }
 
-        const wx = originX + lx * CELL_SIZE;
-        const wz = originZ + lz * CELL_SIZE;
-
         let kind: CellKindValue;
         let colorHex: number;
         let hp: number;
@@ -538,19 +544,19 @@ function buildModularBuilding(
           kind = CellKind.Pillar;
           colorHex = archetype === 'glass_tower' ? frameColor : wallColor;
           hp = 3;
-          xp = 75;
+          xp = 12;
         } else if (archetype === 'glass_tower') {
           const isSpandrelBand = f > 0 && f % 4 === 0;
           if (isSpandrelBand) {
             kind = CellKind.Wall;
             colorHex = frameColor;
             hp = 2;
-            xp = 50;
+            xp = 8;
           } else {
             kind = CellKind.Glass;
             colorHex = glassColor;
             hp = 1;
-            xp = 35;
+            xp = 6;
           }
         } else if (archetype === 'terraced_apt') {
           const isWindow = (lx + lz) % 2 === 0 || f === 0;
@@ -558,12 +564,12 @@ function buildModularBuilding(
             kind = CellKind.Glass;
             colorHex = 0x38bdf8;
             hp = 1;
-            xp = 35;
+            xp = 6;
           } else {
             kind = CellKind.Wall;
             colorHex = f % 2 === 0 ? wallColor : accentColor;
             hp = 2;
-            xp = 50;
+            xp = 8;
           }
         } else {
           // neon_midrise
@@ -571,103 +577,132 @@ function buildModularBuilding(
             kind = CellKind.Glass;
             colorHex = glassColor;
             hp = 1;
-            xp = 35;
+            xp = 6;
           } else {
             kind = CellKind.Wall;
             colorHex = wallColor;
             hp = 2;
-            xp = 50;
+            xp = 8;
           }
         }
 
-        cells.push(
-          makeCell(
-            kind,
-            buildingId,
-            f,
-            lx,
-            lz,
-            wx,
-            floorCenterY,
-            wz,
-            halfCell,
-            halfCell,
-            halfCell,
-            0,
-            colorHex,
-            hp,
-            xp
-          )
-        );
+        // Subdivide every 3m block into a 2x2x2 stack of 8 1.5m sub-cubes
+        for (let dy = 0; dy < 2; dy++) {
+          const subF = f * 2 + dy;
+          const subCenterY = SIDEWALK_HEIGHT + subF * CELL_SIZE + halfSub;
+          for (let dx = 0; dx < 2; dx++) {
+            const subLx = lx * 2 + dx;
+            const wx = subOriginX + subLx * CELL_SIZE;
+            for (let dz = 0; dz < 2; dz++) {
+              const subLz = lz * 2 + dz;
+              const wz = subOriginZ + subLz * CELL_SIZE;
+              cells.push(
+                makeCell(
+                  kind,
+                  buildingId,
+                  subF,
+                  subLx,
+                  subLz,
+                  wx,
+                  subCenterY,
+                  wz,
+                  halfSub,
+                  halfSub,
+                  halfSub,
+                  0,
+                  colorHex,
+                  hp,
+                  xp
+                )
+              );
+            }
+          }
+        }
       }
     }
   }
 
-  // Roof cap & rooftop props (WaterTower, AcUnit, neon Billboard)
-  const roofBaseY = SIDEWALK_HEIGHT + floors * CELL_SIZE;
-  const roofSlabY = roofBaseY + 0.28;
+  // Roof cap (2x2 sub-slabs per macro tile) & rooftop props (WaterTower, AcUnit, neon Billboard)
+  const roofBaseY = SIDEWALK_HEIGHT + subFloors * CELL_SIZE;
+  const roofSlabY = roofBaseY + 0.22;
 
   for (let lx = minX; lx <= maxX; lx++) {
     for (let lz = minZ; lz <= maxZ; lz++) {
-      const wx = originX + lx * CELL_SIZE;
-      const wz = originZ + lz * CELL_SIZE;
-      cells.push(
-        makeCell(
-          CellKind.Roof,
-          buildingId,
-          floors,
-          lx,
-          lz,
-          wx,
-          roofSlabY,
-          wz,
-          halfCell,
-          0.28,
-          halfCell,
-          0,
-          frameColor,
-          2,
-          45
-        )
-      );
+      for (let dx = 0; dx < 2; dx++) {
+        for (let dz = 0; dz < 2; dz++) {
+          const subLx = lx * 2 + dx;
+          const subLz = lz * 2 + dz;
+          cells.push(
+            makeCell(
+              CellKind.Roof,
+              buildingId,
+              subFloors,
+              subLx,
+              subLz,
+              subOriginX + subLx * CELL_SIZE,
+              roofSlabY,
+              subOriginZ + subLz * CELL_SIZE,
+              halfSub,
+              0.22,
+              halfSub,
+              0,
+              frameColor,
+              2,
+              12
+            )
+          );
+        }
+      }
     }
   }
 
-  const midX = Math.floor((minX + maxX) * 0.5);
-  const midZ = Math.floor((minZ + maxZ) * 0.5);
-  const roofTopY = roofBaseY + 0.56;
+  const midSubX = Math.min(subW - 1, Math.floor((minX + maxX) * 0.5) * 2);
+  const midSubZ = Math.min(subD - 1, Math.floor((minZ + maxZ) * 0.5) * 2);
+  const roofTopY = roofBaseY + 0.44;
+  const centerCrownX = subOriginX + (midSubX + 0.5) * CELL_SIZE;
+  const centerCrownZ = subOriginZ + (midSubZ + 0.5) * CELL_SIZE;
 
-  // Water tower on apartments/midrises, or sleek skyscraper penthouse spire crown on tall towers
+  // Water tower on apartments/midrises, or sleek 2x2x2 skyscraper penthouse spire crown on tall towers
   if (archetype === 'glass_tower' && floors >= 7) {
-    cells.push(
-      makeCell(
-        CellKind.Pillar,
-        buildingId,
-        floors + 1,
-        midX,
-        midZ,
-        originX + midX * CELL_SIZE,
-        roofTopY + 1.5,
-        originZ + midZ * CELL_SIZE,
-        1.1,
-        1.5,
-        1.1,
-        0,
-        frameColor,
-        2,
-        110
-      )
-    );
+    for (let dy = 0; dy < 2; dy++) {
+      const subF = subFloors + 1 + dy;
+      const py = roofTopY + halfSub + dy * CELL_SIZE;
+      for (let dx = 0; dx < 2; dx++) {
+        for (let dz = 0; dz < 2; dz++) {
+          const sx = midSubX + dx;
+          const sz = midSubZ + dz;
+          cells.push(
+            makeCell(
+              CellKind.Pillar,
+              buildingId,
+              subF,
+              sx,
+              sz,
+              subOriginX + sx * CELL_SIZE,
+              py,
+              subOriginZ + sz * CELL_SIZE,
+              halfSub,
+              halfSub,
+              halfSub,
+              0,
+              frameColor,
+              2,
+              18
+            )
+          );
+        }
+      }
+    }
     cells.push(
       makeCell(
         CellKind.Lamppost,
         buildingId,
-        floors + 1,
-        midX,
-        midZ,
-        originX + midX * CELL_SIZE,
-        roofTopY + 5.2,
-        originZ + midZ * CELL_SIZE,
+        subFloors + 3,
+        midSubX,
+        midSubZ,
+        centerCrownX,
+        roofTopY + CELL_SIZE * 2 + 2.2,
+        centerCrownZ,
         0.35,
         2.2,
         0.35,
@@ -682,12 +717,12 @@ function buildModularBuilding(
       makeCell(
         CellKind.WaterTower,
         buildingId,
-        floors + 1,
-        midX,
-        midZ,
-        originX + midX * CELL_SIZE,
+        subFloors + 1,
+        midSubX,
+        midSubZ,
+        centerCrownX,
         roofTopY + 1.35,
-        originZ + midZ * CELL_SIZE,
+        centerCrownZ,
         1.05,
         1.35,
         1.05,
@@ -699,21 +734,21 @@ function buildModularBuilding(
     );
   }
 
-  // Add 1-2 rooftop AC units away from center
+  // Add 1 rooftop AC unit away from center
   if (maxX - minX >= 2) {
-    const acX = minX + 1;
-    const acZ = minZ + 1 <= maxZ ? minZ + 1 : minZ;
-    if (acX !== midX || acZ !== midZ) {
+    const acSubX = (minX + 1) * 2;
+    const acSubZ = (minZ + 1 <= maxZ ? minZ + 1 : minZ) * 2;
+    if (acSubX !== midSubX || acSubZ !== midSubZ) {
       cells.push(
         makeCell(
           CellKind.AcUnit,
           buildingId,
-          floors + 1,
-          acX,
-          acZ,
-          originX + acX * CELL_SIZE,
+          subFloors + 1,
+          acSubX,
+          acSubZ,
+          subOriginX + acSubX * CELL_SIZE,
           roofTopY + 0.55,
-          originZ + acZ * CELL_SIZE,
+          subOriginZ + acSubZ * CELL_SIZE,
           0.8,
           0.55,
           0.8,
@@ -726,18 +761,18 @@ function buildModularBuilding(
     }
   }
 
-  // Neon rooftop/facade billboards on midrises and some towers
+  // Neon rooftop billboards on midrises and some towers
   if (archetype === 'neon_midrise' || (archetype === 'glass_tower' && rng.next() < 0.5)) {
-    const bx = originX + midX * CELL_SIZE;
-    const bz = originZ + maxZ * CELL_SIZE + 0.4;
+    const maxSubZ = maxZ * 2 + 1;
+    const bz = subOriginZ + maxSubZ * CELL_SIZE + 0.1;
     cells.push(
       makeCell(
         CellKind.Billboard,
         buildingId,
-        floors + 1,
-        midX,
-        maxZ,
-        bx,
+        subFloors + 1,
+        midSubX,
+        maxSubZ,
+        centerCrownX,
         roofTopY + 1.15,
         bz,
         1.45,
@@ -759,9 +794,9 @@ function buildModularBuilding(
       0,
       0,
       0,
-      originX,
+      subOriginX,
       SIDEWALK_HEIGHT + 0.72,
-      originZ - halfCell - 0.78,
+      subOriginZ - halfSub - 0.78,
       0.72,
       0.72,
       0.72,
@@ -778,11 +813,11 @@ function buildModularBuilding(
         CellKind.Generator,
         buildingId,
         0,
-        gridW - 1,
-        gridD - 1,
-        originX + (gridW - 1) * CELL_SIZE,
+        subW - 1,
+        subD - 1,
+        subOriginX + (subW - 1) * CELL_SIZE,
         SIDEWALK_HEIGHT + 0.72,
-        originZ + (gridD - 1) * CELL_SIZE + halfCell + 0.78,
+        subOriginZ + (subD - 1) * CELL_SIZE + halfSub + 0.78,
         0.72,
         0.72,
         0.72,

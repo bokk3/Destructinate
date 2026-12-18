@@ -112,21 +112,21 @@ export class DebrisPool {
     rng: Mulberry32,
     isCrackedChip = false
   ): void {
-    const crowded = this.activeCount > 680;
+    const crowded = this.activeCount > 920;
 
     if (isCrackedChip) {
-      const count = crowded ? 3 : rng.nextInt(6, 8);
+      const count = crowded ? 1 : rng.nextInt(2, 4);
       const vKind =
         kind === CellKind.Glass || kind === CellKind.Billboard
           ? DebrisVisualKind.GlassShard
           : DebrisVisualKind.SolidChunk;
       for (let i = 0; i < count; i++) {
-        const s = rng.nextRange(0.14, 0.3);
+        const s = rng.nextRange(0.11, 0.24);
         this.spawn(
           vKind,
-          cx + rng.nextRange(-1.1, 1.1),
-          cy + rng.nextRange(-0.8, 0.9),
-          cz + rng.nextRange(-1.1, 1.1),
+          cx + rng.nextRange(-0.6, 0.6),
+          cy + rng.nextRange(-0.5, 0.55),
+          cz + rng.nextRange(-0.6, 0.6),
           impulseX * 0.55 + rng.nextRange(-7, 7),
           Math.max(3.5, impulseY * 0.45 + rng.nextRange(2.5, 9)),
           impulseZ * 0.55 + rng.nextRange(-7, 7),
@@ -140,7 +140,7 @@ export class DebrisPool {
           s * rng.nextRange(0.7, 1.3),
           s,
           i % 3 === 0 ? 0x94a3b8 : colorHex,
-          rng.nextRange(1.1, 1.8)
+          rng.nextRange(1.0, 1.7)
         );
       }
       return;
@@ -198,16 +198,25 @@ export class DebrisPool {
     }
 
     if (kind === CellKind.Glass || kind === CellKind.Billboard) {
-      const count = crowded ? 7 : rng.nextInt(16, 22);
+      const isBillboard = kind === CellKind.Billboard;
+      const count = isBillboard
+        ? crowded
+          ? 6
+          : rng.nextInt(14, 18)
+        : crowded
+          ? 2
+          : rng.nextInt(5, 7);
+      const spreadXZ = isBillboard ? 1.3 : 0.65;
+      const spreadY = isBillboard ? 1.0 : 0.65;
       for (let i = 0; i < count; i++) {
-        const s = rng.nextRange(0.15, 0.42);
+        const s = rng.nextRange(0.13, 0.34);
         const shardColor =
           i % 4 === 0 ? 0xffffff : i % 3 === 0 ? 0xbae6fd : colorHex;
         this.spawn(
           DebrisVisualKind.GlassShard,
-          cx + rng.nextRange(-1.35, 1.35),
-          cy + rng.nextRange(-1.35, 1.35),
-          cz + rng.nextRange(-1.35, 1.35),
+          cx + rng.nextRange(-spreadXZ, spreadXZ),
+          cy + rng.nextRange(-spreadY, spreadY),
+          cz + rng.nextRange(-spreadXZ, spreadXZ),
           impulseX * rng.nextRange(0.55, 1.25) + rng.nextRange(-10, 10),
           Math.max(2, impulseY * 0.8 + rng.nextRange(2, 12)),
           impulseZ * rng.nextRange(0.55, 1.25) + rng.nextRange(-10, 10),
@@ -221,17 +230,33 @@ export class DebrisPool {
           s,
           s * rng.nextRange(0.6, 1.2),
           shardColor,
-          rng.nextRange(1.4, 2.4)
+          rng.nextRange(1.3, 2.2)
         );
       }
       return;
     }
 
-    // Multi-scale structural shatter: medium chunks + lots of small crisp rubble splinters!
-    const totalChunks = crowded ? 6 : rng.nextInt(13, 17);
+    // Multi-scale structural & prop shatter tuned for 1.5m sub-cubes + full street props
+    const isStructuralSubCube =
+      kind === CellKind.Wall || kind === CellKind.Pillar || kind === CellKind.Roof;
+    const totalChunks = isStructuralSubCube
+      ? crowded
+        ? 2
+        : rng.nextInt(4, 6)
+      : crowded
+        ? 4
+        : rng.nextInt(9, 13);
+    const spawnRange = isStructuralSubCube ? 0.65 : 1.15;
+
     for (let i = 0; i < totalChunks; i++) {
-      const isMedium = i < 3;
-      const baseS = isMedium ? rng.nextRange(0.34, 0.54) : rng.nextRange(0.13, 0.29);
+      const isMedium = i < (isStructuralSubCube ? 1 : 3);
+      const baseS = isStructuralSubCube
+        ? isMedium
+          ? rng.nextRange(0.26, 0.42)
+          : rng.nextRange(0.11, 0.24)
+        : isMedium
+          ? rng.nextRange(0.32, 0.5)
+          : rng.nextRange(0.13, 0.28);
       const sx = baseS * rng.nextRange(0.75, 1.35);
       const sy = baseS * rng.nextRange(0.65, 1.2);
       const sz = baseS * rng.nextRange(0.75, 1.35);
@@ -251,9 +276,9 @@ export class DebrisPool {
       const speedBoost = isMedium ? 0.78 : 1.18;
       this.spawn(
         DebrisVisualKind.SolidChunk,
-        cx + rng.nextRange(-1.3, 1.3),
-        cy + rng.nextRange(-1.25, 1.25),
-        cz + rng.nextRange(-1.3, 1.3),
+        cx + rng.nextRange(-spawnRange, spawnRange),
+        cy + rng.nextRange(-spawnRange, spawnRange),
+        cz + rng.nextRange(-spawnRange, spawnRange),
         impulseX * rng.nextRange(0.45, 1.1) * speedBoost + rng.nextRange(-9, 9),
         Math.max(2.5, impulseY * 0.75 + rng.nextRange(3, 13)),
         impulseZ * rng.nextRange(0.45, 1.1) * speedBoost + rng.nextRange(-9, 9),
@@ -267,7 +292,7 @@ export class DebrisPool {
         sy,
         sz,
         chunkColor,
-        isMedium ? rng.nextRange(2.0, 3.0) : rng.nextRange(1.3, 2.3)
+        isMedium ? rng.nextRange(1.8, 2.8) : rng.nextRange(1.2, 2.1)
       );
     }
   }

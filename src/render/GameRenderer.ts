@@ -109,16 +109,10 @@ function getSafeCanvasDimensions(canvas: HTMLCanvasElement): [number, number] {
 }
 
 function createSafeWebGLRenderer(canvas: HTMLCanvasElement): THREE.WebGLRenderer {
-  const isTouchDevice =
-    (typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(pointer: coarse)').matches) ||
-    (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
-
   try {
     return new THREE.WebGLRenderer({
       canvas,
-      antialias: !isTouchDevice,
+      antialias: true,
       alpha: false,
       stencil: false,
       depth: true,
@@ -202,7 +196,7 @@ export class GameRenderer {
     this.skyDome.frustumCulled = false;
     this.scene.add(this.skyDome);
 
-    this.textures = createCityTextureSet();
+    this.textures = createCityTextureSet(this.renderer.capabilities.getMaxAnisotropy());
 
     this.ground = new THREE.Mesh(
       new THREE.PlaneGeometry(380, 380),

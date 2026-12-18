@@ -217,35 +217,24 @@ function buildSculptedCarParts(includeLights: boolean): ColoredPart[] {
 export function createCellGeometries(): THREE.BufferGeometry[] {
   const geoms = new Array<THREE.BufferGeometry>(CELL_KIND_COUNT);
 
-  // Pillar: fluted architectural column (textured via pillarMap) + 3D capital/plinth moldings
+  // Pillar: clean 1.5m x 1.5m x 1.5m sub-cube fluted column (12 triangles, zero internal z-fighting)
   geoms[CellKind.Pillar] = mergeColoredParts([
-    makeBox(3.04, 2.74, 3.04, 0, 0, 0, 0xffffff),
-    makeBox(3.14, 0.16, 3.14, 0, 1.42, 0, 0xe2e8f0, [0.03, 0.75]),
-    makeBox(3.14, 0.16, 3.14, 0, -1.42, 0, 0xe2e8f0, [0.03, 0.75]),
+    makeBox(1.5, 1.5, 1.5, 0, 0, 0, 0xffffff),
   ]);
 
-  // Wall: textured architectural facade (wallMap renders coursing + twin recessed lit windows)
-  // plus real 3D overhanging cornice, base molding & 3D stone window-sill ledges
+  // Wall: clean 1.5m x 1.5m x 1.5m sub-cube facade block (12 triangles, stacks seamlessly 2x2x2)
   geoms[CellKind.Wall] = mergeColoredParts([
-    makeBox(3.0, 2.74, 3.0, 0, 0, 0, 0xffffff),
-    makeBox(3.08, 0.16, 3.08, 0, 1.42, 0, 0xdbe3ee, [0.5, 0.88]),
-    makeBox(3.08, 0.16, 3.08, 0, -1.42, 0, 0xdbe3ee, [0.5, 0.88]),
-    makeBox(2.58, 0.09, 3.08, 0, -0.63, 0, 0xf8fafc, [0.5, 0.88]),
-    makeBox(3.08, 0.09, 2.58, 0, -0.63, 0, 0xf8fafc, [0.5, 0.88]),
+    makeBox(1.5, 1.5, 1.5, 0, 0, 0, 0xffffff),
   ]);
 
-  // Glass: 3x2 reflective curtain-wall window grid (glassMap) + crisp 3D dark spandrel mullions
+  // Glass: clean 1.48m x 1.5m x 1.48m curtain-wall sub-cube (12 triangles)
   geoms[CellKind.Glass] = mergeColoredParts([
-    makeBox(2.94, 2.78, 2.94, 0, 0, 0, 0xffffff),
-    makeBox(3.04, 0.15, 3.04, 0, 1.42, 0, 0xcbd5e1, [0.5, 0.985]),
-    makeBox(3.04, 0.15, 3.04, 0, -1.42, 0, 0xcbd5e1, [0.5, 0.985]),
+    makeBox(1.48, 1.5, 1.48, 0, 0, 0, 0xffffff),
   ]);
 
-  // Roof: architectural roof deck slab with raised coping parapet lip
+  // Roof: clean 1.51m x 0.44m x 1.51m roof sub-slab (12 triangles, 2x2 per macro tile)
   geoms[CellKind.Roof] = mergeColoredParts([
-    makeBox(3.08, 0.42, 3.08, 0, -0.05, 0, 0xffffff),
-    makeBox(3.12, 0.14, 3.12, 0, 0.2, 0, 0xdbe3ee),
-    makeBox(2.68, 0.16, 2.68, 0, 0.22, 0, 0x94a3b8),
+    makeBox(1.51, 0.44, 1.51, 0, 0, 0, 0xffffff),
   ]);
 
   // AcUnit: industrial rooftop HVAC unit with louvered side vents & raised fan shroud

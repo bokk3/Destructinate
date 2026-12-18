@@ -17,131 +17,124 @@ function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingCo
   return [c, c.getContext('2d')];
 }
 
-function createGlassTexture(): THREE.CanvasTexture {
+function createGlassTexture(anisotropy: number): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(256, 256);
   if (ctx) {
-    // Dark metallic frame background
+    // Crisp metallic outer mullion frame around each 1.5m x 1.5m sub-cube
     ctx.fillStyle = '#243447';
     ctx.fillRect(0, 0, 256, 256);
 
-    const cols = 3;
-    const rows = 2;
-    const pad = 6;
-    const cellW = (256 - pad * (cols + 1)) / cols;
-    const cellH = (256 - pad * (rows + 1)) / rows;
+    const cols = 2;
+    const padX = 12;
+    const padY = 14;
+    const cellW = (256 - padX * (cols + 1)) / cols;
+    const cellH = 256 - padY * 2;
 
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const x = pad + c * (cellW + pad);
-        const y = pad + r * (cellH + pad);
+    for (let c = 0; c < cols; c++) {
+      const x = padX + c * (cellW + padX);
+      const y = padY;
 
-        // Base reflective glass gradient (neutral bright white-blue so instanceColor tints cleanly)
-        const grad = ctx.createLinearGradient(x, y, x + cellW, y + cellH);
-        const isWarmLit = (r * 3 + c) === 1 || (r * 3 + c) === 4;
-        if (isWarmLit) {
-          grad.addColorStop(0, '#fff7d6');
-          grad.addColorStop(0.55, '#d8f3ff');
-          grad.addColorStop(1, '#9bd8f5');
-        } else {
-          grad.addColorStop(0, '#eefaff');
-          grad.addColorStop(0.5, '#bce8ff');
-          grad.addColorStop(1, '#7cc2e8');
-        }
-        ctx.fillStyle = grad;
-        ctx.fillRect(x, y, cellW, cellH);
-
-        // Diagonal specular reflection streak
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
-        ctx.beginPath();
-        ctx.moveTo(x + cellW * 0.15, y);
-        ctx.lineTo(x + cellW * 0.45, y);
-        ctx.lineTo(x + cellW * 0.1, y + cellH);
-        ctx.lineTo(x, y + cellH);
-        ctx.closePath();
-        ctx.fill();
-
-        // Subtle interior ceiling/desk band
-        ctx.fillStyle = isWarmLit
-          ? 'rgba(255, 214, 102, 0.32)'
-          : 'rgba(15, 23, 42, 0.18)';
-        ctx.fillRect(x + 4, y + cellH * 0.68, cellW - 8, cellH * 0.22);
+      const grad = ctx.createLinearGradient(x, y, x + cellW, y + cellH);
+      const isWarmLit = c === 1;
+      if (isWarmLit) {
+        grad.addColorStop(0, '#fff7d6');
+        grad.addColorStop(0.55, '#d8f3ff');
+        grad.addColorStop(1, '#9bd8f5');
+      } else {
+        grad.addColorStop(0, '#eefaff');
+        grad.addColorStop(0.5, '#bce8ff');
+        grad.addColorStop(1, '#7cc2e8');
       }
+      ctx.fillStyle = grad;
+      ctx.fillRect(x, y, cellW, cellH);
+
+      // Diagonal specular reflection streak
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
+      ctx.beginPath();
+      ctx.moveTo(x + cellW * 0.16, y);
+      ctx.lineTo(x + cellW * 0.48, y);
+      ctx.lineTo(x + cellW * 0.12, y + cellH);
+      ctx.lineTo(x, y + cellH);
+      ctx.closePath();
+      ctx.fill();
+
+      // Subtle interior room band
+      ctx.fillStyle = isWarmLit
+        ? 'rgba(255, 214, 102, 0.30)'
+        : 'rgba(15, 23, 42, 0.18)';
+      ctx.fillRect(x + 5, y + cellH * 0.66, cellW - 10, cellH * 0.22);
     }
 
     // Horizontal spandrel trim top & bottom
     ctx.fillStyle = '#1b2838';
-    ctx.fillRect(0, 0, 256, 8);
-    ctx.fillRect(0, 248, 256, 8);
+    ctx.fillRect(0, 0, 256, 10);
+    ctx.fillRect(0, 246, 256, 10);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
   tex.needsUpdate = true;
   return tex;
 }
 
-function createWallTexture(): THREE.CanvasTexture {
+function createWallTexture(anisotropy: number): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(256, 256);
   if (ctx) {
     // Neutral bright architectural facade base (multiplied by vibrant instanceColor)
     ctx.fillStyle = '#f4f6f9';
     ctx.fillRect(0, 0, 256, 256);
 
-    // Subtle horizontal masonry/concrete coursing lines
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.07)';
-    for (let y = 16; y < 256; y += 24) {
+    // Horizontal masonry/concrete coursing lines
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.08)';
+    for (let y = 24; y < 256; y += 32) {
       ctx.fillRect(0, y, 256, 2);
     }
 
+    // Subtle outer panel joint border for crisp 1.5m x 1.5m sub-cube definition
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.12)';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(3, 3, 250, 250);
+
     // Top & bottom architectural cornice bands
-    ctx.fillStyle = '#d6dde8';
-    ctx.fillRect(0, 0, 256, 18);
-    ctx.fillRect(0, 236, 256, 20);
+    ctx.fillStyle = '#dce3ee';
+    ctx.fillRect(0, 0, 256, 16);
+    ctx.fillRect(0, 240, 256, 16);
 
-    // Twin recessed apartment windows
-    const winW = 74;
-    const winH = 128;
-    const winY = 56;
-    const positions = [30, 152];
+    // Single centered recessed architectural window (x=46..210, y=44..192)
+    const wx = 46;
+    const wy = 44;
+    const winW = 164;
+    const winH = 148;
 
-    for (let i = 0; i < positions.length; i++) {
-      const wx = positions[i];
-      // Recessed outer shadow frame
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.52)';
-      ctx.fillRect(wx - 5, winY - 5, winW + 10, winH + 12);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.54)';
+    ctx.fillRect(wx - 7, wy - 7, winW + 14, winH + 16);
 
-      // Window glass with warm sunlit / sky reflection
-      const wGrad = ctx.createLinearGradient(wx, winY, wx + winW, winY + winH);
-      if (i === 0) {
-        wGrad.addColorStop(0, '#5ec8f8');
-        wGrad.addColorStop(0.6, '#26466d');
-        wGrad.addColorStop(1, '#ffd166');
-      } else {
-        wGrad.addColorStop(0, '#72ddf7');
-        wGrad.addColorStop(0.75, '#1e3a5f');
-        wGrad.addColorStop(1, '#38bdf8');
-      }
-      ctx.fillStyle = wGrad;
-      ctx.fillRect(wx, winY, winW, winH);
+    const wGrad = ctx.createLinearGradient(wx, wy, wx + winW, wy + winH);
+    wGrad.addColorStop(0, '#6ed4ff');
+    wGrad.addColorStop(0.6, '#234469');
+    wGrad.addColorStop(1, '#ffd166');
+    ctx.fillStyle = wGrad;
+    ctx.fillRect(wx, wy, winW, winH);
 
-      // Crisp white window mullion cross
-      ctx.fillStyle = 'rgba(241, 245, 249, 0.78)';
-      ctx.fillRect(wx + winW * 0.5 - 2, winY, 4, winH);
-      ctx.fillRect(wx, winY + winH * 0.46, winW, 5);
+    // Crisp white window mullion cross
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.85)';
+    ctx.fillRect(wx + winW * 0.5 - 3, wy, 6, winH);
+    ctx.fillRect(wx, wy + winH * 0.46 - 3, winW, 6);
 
-      // Stone window sill ledge
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(wx - 8, winY + winH + 3, winW + 16, 8);
-    }
+    // Stone window sill ledge
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(wx - 10, wy + winH + 4, winW + 20, 12);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
   tex.needsUpdate = true;
   return tex;
 }
 
-function createPillarTexture(): THREE.CanvasTexture {
+function createPillarTexture(anisotropy: number): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(128, 256);
   if (ctx) {
     ctx.fillStyle = '#f8fafc';
@@ -162,11 +155,12 @@ function createPillarTexture(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
   tex.needsUpdate = true;
   return tex;
 }
 
-function createBillboardTexture(): THREE.CanvasTexture {
+function createBillboardTexture(anisotropy: number): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(256, 128);
   if (ctx) {
     const bg = ctx.createLinearGradient(0, 0, 256, 128);
@@ -204,11 +198,12 @@ function createBillboardTexture(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
   tex.needsUpdate = true;
   return tex;
 }
 
-function createAsphaltTexture(): THREE.CanvasTexture {
+function createAsphaltTexture(anisotropy: number): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(256, 256);
   if (ctx) {
     ctx.fillStyle = '#1e283a';
@@ -241,11 +236,12 @@ function createAsphaltTexture(): THREE.CanvasTexture {
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(32, 32);
+  tex.anisotropy = anisotropy;
   tex.needsUpdate = true;
   return tex;
 }
 
-function createPaverTexture(): THREE.CanvasTexture {
+function createPaverTexture(anisotropy: number): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(256, 256);
   if (ctx) {
     ctx.fillStyle = '#e6ecf5';
@@ -275,17 +271,19 @@ function createPaverTexture(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
   tex.needsUpdate = true;
   return tex;
 }
 
-export function createCityTextureSet(): CityTextureSet {
-  const glassMap = createGlassTexture();
-  const wallMap = createWallTexture();
-  const pillarMap = createPillarTexture();
-  const billboardMap = createBillboardTexture();
-  const asphaltMap = createAsphaltTexture();
-  const paverMap = createPaverTexture();
+export function createCityTextureSet(maxAnisotropy = 4): CityTextureSet {
+  const anisotropy = Math.max(1, Math.min(8, maxAnisotropy));
+  const glassMap = createGlassTexture(anisotropy);
+  const wallMap = createWallTexture(anisotropy);
+  const pillarMap = createPillarTexture(anisotropy);
+  const billboardMap = createBillboardTexture(anisotropy);
+  const asphaltMap = createAsphaltTexture(anisotropy);
+  const paverMap = createPaverTexture(anisotropy);
 
   return {
     glassMap,

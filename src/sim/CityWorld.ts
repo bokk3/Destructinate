@@ -13,10 +13,10 @@ import type { Mulberry32 } from './prng';
 import type { DamageType, DestructionEvent, HeroActionEvent } from './protocol';
 import { CellDamageState, type Vec3Tuple } from './types';
 
-const HASH_BUCKET_SIZE = 4.0;
+const HASH_BUCKET_SIZE = 2.5;
 const HASH_WORLD_MIN = -(CITY_GRID_RADIUS + 0.5) * BLOCK_PITCH - 14; // -104
 const HASH_WORLD_MAX = (CITY_GRID_RADIUS + 0.5) * BLOCK_PITCH + 14;  // +104
-const HASH_GRID_DIM = Math.ceil((HASH_WORLD_MAX - HASH_WORLD_MIN) / HASH_BUCKET_SIZE); // 52
+const HASH_GRID_DIM = Math.ceil((HASH_WORLD_MAX - HASH_WORLD_MIN) / HASH_BUCKET_SIZE); // 84
 const HASH_BUCKET_COUNT = HASH_GRID_DIM * HASH_GRID_DIM;
 
 function getLoadBearingWeight(kind: CellKindValue): number {
@@ -170,7 +170,7 @@ export class CityWorld {
 
     for (let b = 0; b < this.buildingCount; b++) {
       const meta = this.buildings[b];
-      const floorSlots = meta.maxFloors + 2;
+      const floorSlots = meta.maxFloors + 4;
       this.buildingFloorOffset[b + 1] = this.buildingFloorOffset[b] + floorSlots;
       this.buildingGridOffset[b + 1] =
         this.buildingGridOffset[b] + floorSlots * meta.gridW * meta.gridD;
@@ -365,13 +365,13 @@ export class CityWorld {
           const cid = this.buildingCellList[i];
           const cf = this.floor[cid];
           if (cf >= f && this.damageState[cid] !== CellDamageState.Shattered) {
-            this.queueCollapseCell(cid, tick + 2 + (cf - f) * 5 + (cid % 4));
+            this.queueCollapseCell(cid, tick + 2 + (cf - f) * 3 + (cid % 4));
           }
         }
 
         if (
           this.buildingCollapsed[b] === 0 &&
-          meta.maxFloors - f >= Math.max(2, Math.floor(meta.maxFloors * 0.5))
+          meta.maxFloors - f >= Math.max(4, Math.floor(meta.maxFloors * 0.5))
         ) {
           this.buildingCollapsed[b] = 1;
           this.collapsedBuildingsCount += 1;
@@ -381,7 +381,7 @@ export class CityWorld {
 
     // 2. Local column overhang check on floor directly above
     const aboveF = f + 1;
-    if (aboveF > meta.maxFloors + 1) return;
+    if (aboveF > meta.maxFloors + 3) return;
 
     const gSlotAbove =
       this.buildingGridOffset[b] +
@@ -713,7 +713,7 @@ export class CityWorld {
     // Cap collapses processed per tick to prevent single-frame spikes while keeping cascades snappy
     let processedThisTick = 0;
 
-    while (i < this.collapseCount && processedThisTick < 48) {
+    while (i < this.collapseCount && processedThisTick < 140) {
       if (this.collapseDueTick[i] <= tick) {
         const cellId = this.collapseCellIds[i];
         // Swap-remove from active queue

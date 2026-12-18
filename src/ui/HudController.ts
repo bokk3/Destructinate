@@ -1,6 +1,6 @@
 import type { ApiClient, LeaderboardEntry, PlayerProfile } from '../net/ApiClient';
 import type { GameRenderer, ProjectedScreenPos } from '../render/GameRenderer';
-import { ARENA_HALF_EXTENT } from '../shared/constants';
+import { ARENA_HALF_EXTENT, CELL_SIZE } from '../shared/constants';
 import { CellKind } from '../sim/CityTypes';
 import type { Simulation } from '../sim/Simulation';
 import { getComboMultiplier, xpForLevel } from '../sim/progression';
@@ -82,9 +82,6 @@ export class HudController {
   private readonly comboCountEl: HTMLElement;
   private readonly comboFillEl: HTMLElement;
 
-  private readonly levelUpBannerEl: HTMLElement;
-  private readonly levelUpTitleEl: HTMLElement;
-
   private readonly modalEl: HTMLElement;
   private readonly tabSummaryEl: HTMLButtonElement;
   private readonly tabLeaderboardEl: HTMLButtonElement;
@@ -125,9 +122,15 @@ export class HudController {
   private lastIntegrityVisible = false;
 
   private prevXpSnapshot = 0;
-  private levelUpBannerTimer = 0;
   private timeBonusTimer = 0;
   private styleCalloutTimer = 0;
+  private xpPopupCooldown = 0;
+  private pendingPopupXp = 0;
+  private pendingPopupX = 0;
+  private pendingPopupY = 0;
+  private pendingPopupZ = 0;
+  private pendingPopupVariant: 'normal' | 'gold' | 'cyan' | 'collapse' = 'normal';
+  private pendingPopupLabel = '';
   private radarFrameCounter = 0;
   private modalOpen = false;
   private currentRunSubmitted = false;
@@ -167,9 +170,6 @@ export class HudController {
     this.comboMultEl = this.req('combo-mult');
     this.comboCountEl = this.req('combo-count');
     this.comboFillEl = this.req('combo-bar-fill');
-
-    this.levelUpBannerEl = this.req('levelup-banner');
-    this.levelUpTitleEl = this.req('levelup-title');
 
     this.modalEl = this.req('run-summary-card');
     this.tabSummaryEl = this.req('tab-summary') as HTMLButtonElement;
@@ -242,7 +242,13 @@ export class HudController {
       this.switchTab('leaderboard');
       void this.refreshLeaderboard();
     });
-    bindBtn(this.btnCloseModalEl, () => this.closeModal());
+    bindBtn(this.btnCloseModalEl, () => {
+      const latestSim = this.callbacks.getLatestSim();
+      this.closeModal();
+      if (latestSim.state.runFinished) {
+        this.callbacks.onSwitchToSandbox();
+      }
+    });
     bindBtn(this.req('btn-refresh-lb'), () => {
       void this.refreshLeaderboard();
     });
@@ -307,7 +313,7 @@ export class HudController {
   private showStyleCallout(text: string): void {
     this.styleCalloutEl.textContent = text;
     this.styleCalloutEl.classList.add('visible');
-    this.styleCalloutTimer = 1.6;
+    this.styleCalloutTimer = 1.15;
   }
 
   private switchTab(tab: 'summary' | 'leaderboard'): void {
@@ -339,7 +345,7 @@ export class HudController {
     const p = sim.state.player;
     const finished = sim.state.runFinished;
 
-    this.btnCloseModalEl.classList.toggle('hidden', finished);
+    this.btnCloseModalEl.classList.remove('hidden');
     this.summaryKickerEl.textContent = finished
       ? 'CARNAGE BLITZ COMPLETE'
       : sim.state.mode === 'blitz'
@@ -493,11 +499,12 @@ export class HudController {
     this.summaryRankPillEl.textContent = 'READY TO SMASH';
     this.summaryRankPillEl.classList.remove('is-best');
     this.closeModal();
-    this.levelUpBannerEl.classList.remove('visible');
     this.styleCalloutEl.classList.remove('visible');
     this.integrityBoxEl.classList.remove('visible');
-    this.levelUpBannerTimer = 0;
     this.styleCalloutTimer = 0;
+    this.xpPopupCooldown = 0;
+    this.pendingPopupXp = 0;
+    this.pendingPopupLabel = '';
     for (let i = 0; i < this.popupSlots.length; i++) {
       this.popupSlots[i].active = false;
       this.popupSlots[i].el.style.opacity = '0';
@@ -556,8 +563,8 @@ export class HudController {
       const rx = half + this.centerScratch[0] * scale;
       const rz = half + this.centerScratch[1] * scale;
       const meta = sim.city.buildings[b];
-      const rw = Math.max(3, meta.gridW * 3 * scale);
-      const rd = Math.max(3, meta.gridD * 3 * scale);
+      const rw = Math.max(3, meta.gridW * CELL_SIZE * scale);
+      const rd = Math.max(3, meta.gridD * CELL_SIZE * scale);
 
       if (b === b0 || b === b1) {
         ctx.fillStyle = b === b0 ? '#facc15' : '#38f9ff';
@@ -651,19 +658,17 @@ export class HudController {
         }
       } else if (ev.type === 'hypernova') {
         this.showStyleCallout('HYPERNOVA OVERDRIVE!');
-        this.spawnPopup('HYPERNOVA!', ev.pos[0], ev.pos[1] + 2, ev.pos[2], 'collapse');
+        this.spawnPopup('HYPERNOVA!', ev.pos[0], ev.pos[1] + 2.4, ev.pos[2], 'collapse');
       } else if (ev.type === 'jackpot') {
         this.showStyleCallout('VAULT TRUCK JACKPOT! +750 XP');
-        this.spawnPopup('+750 XP JACKPOT!', ev.pos[0], ev.pos[1] + 1.6, ev.pos[2], 'gold');
-      } else if (ev.type === 'explosion') {
-        this.showStyleCallout('GENERATOR DETONATION!');
-      } else if (ev.type === 'car_bowling') {
-        this.showStyleCallout('CAR BOWLING STRIKE!');
+        this.spawnPopup('+750 XP JACKPOT!', ev.pos[0], ev.pos[1] + 2.0, ev.pos[2], 'gold');
       } else if (ev.type === 'level_up') {
-        this.levelUpTitleEl.textContent = `LEVEL ${Math.round(ev.power)} HERO UPGRADE!`;
-        this.levelUpBannerEl.classList.add('visible');
-        this.levelUpBannerTimer = 2.4;
+        this.showStyleCallout(`LEVEL ${Math.round(ev.power)} UPGRADE!`);
       }
+    }
+
+    if (this.xpPopupCooldown > 0) {
+      this.xpPopupCooldown = Math.max(0, this.xpPopupCooldown - dt);
     }
 
     if (destructionEvents.length > 0 && xpDelta > 0 && !sawCollapse) {
@@ -684,17 +689,33 @@ export class HudController {
       }
 
       const inv = 1 / destructionEvents.length;
-      const cx = sumX * inv;
-      const cy = sumY * inv + 1.4;
-      const cz = sumZ * inv;
-
+      this.pendingPopupXp += xpDelta;
+      this.pendingPopupX = sumX * inv;
+      this.pendingPopupY = sumY * inv + 2.2;
+      this.pendingPopupZ = sumZ * inv;
       if (hasCar) {
-        this.spawnPopup(`+${xpDelta} XP CAR LAUNCH!`, cx, cy, cz, 'gold');
+        this.pendingPopupVariant = 'gold';
+        this.pendingPopupLabel = ' CAR!';
       } else if (hasHydrant) {
-        this.spawnPopup(`+${xpDelta} XP GEYSER!`, cx, cy, cz, 'cyan');
-      } else {
-        this.spawnPopup(`+${xpDelta} XP`, cx, cy, cz, xpDelta >= 150 ? 'gold' : 'normal');
+        this.pendingPopupVariant = 'cyan';
+        this.pendingPopupLabel = ' GEYSER!';
+      } else if (this.pendingPopupXp >= 150) {
+        this.pendingPopupVariant = 'gold';
       }
+    }
+
+    if (this.pendingPopupXp > 0 && this.xpPopupCooldown === 0) {
+      this.spawnPopup(
+        `+${this.pendingPopupXp} XP${this.pendingPopupLabel}`,
+        this.pendingPopupX,
+        this.pendingPopupY,
+        this.pendingPopupZ,
+        this.pendingPopupVariant
+      );
+      this.pendingPopupXp = 0;
+      this.pendingPopupVariant = 'normal';
+      this.pendingPopupLabel = '';
+      this.xpPopupCooldown = 0.28;
     }
 
     const vw = window.innerWidth;
@@ -823,13 +844,6 @@ export class HudController {
     if (p.combo >= 2) {
       const pct = Math.max(0, Math.min(100, (p.comboTimer / 3.2) * 100));
       this.comboFillEl.style.width = `${pct.toFixed(1)}%`;
-    }
-
-    if (this.levelUpBannerTimer > 0) {
-      this.levelUpBannerTimer = Math.max(0, this.levelUpBannerTimer - dt);
-      if (this.levelUpBannerTimer === 0) {
-        this.levelUpBannerEl.classList.remove('visible');
-      }
     }
 
     if (sim.state.runFinished !== this.lastRunFinished) {
