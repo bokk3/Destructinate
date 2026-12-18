@@ -18,6 +18,12 @@
       <!-- Subtle Pointer-Lock Aim Reticle -->
       <div id="aim-reticle" aria-hidden="true"></div>
 
+      <!-- PvP Damage Vignette Flash -->
+      <div id="pvp-damage-flash" aria-hidden="true"></div>
+
+      <!-- Pre-allocated 3D Look-At Player Nameplate Pool -->
+      <div id="pvp-nameplate-layer" aria-hidden="true"></div>
+
       <!-- Floating +XP Popup Pool -->
       <div id="xp-popup-layer" aria-hidden="true"></div>
 
@@ -33,6 +39,14 @@
             <div class="hud-xp-track">
               <div id="hud-xp-fill" class="hud-xp-fill"></div>
             </div>
+            <div id="hud-hp-row" class="hud-hp-row">
+              <span id="hud-color-dot" class="hud-color-dot"></span>
+              <div class="hud-hp-track">
+                <div id="hud-hp-fill" class="hud-hp-fill"></div>
+              </div>
+              <span id="hud-hp-text" class="hud-hp-text">100 HP</span>
+            </div>
+            <div id="hud-ko-status" class="hud-ko-status">KO · RESPAWNING 2.4s</div>
             <div id="hud-buildings" class="hud-sub-stat">0 COLLAPSED</div>
           </div>
 
@@ -46,6 +60,20 @@
               </div>
             </div>
           </div>
+
+          <!-- Live 2-4 Player PvP Roster & Scoreboard -->
+          <div id="pvp-roster-card" class="pvp-roster-card" aria-live="polite">
+            <div class="pvp-roster-head">
+              <span id="pvp-room-badge" class="pvp-room-badge">ROOM -----</span>
+              <button id="btn-pvp-copy-code" class="pvp-mini-btn" type="button" title="Copy Room Code">
+                COPY
+              </button>
+              <span id="pvp-ping-badge" class="pvp-ping-badge">P2P</span>
+            </div>
+            <div id="pvp-goal-line" class="pvp-goal-line">FIRST TO 5 KOs · 1/4 HEROES</div>
+            <div id="pvp-roster-rows" class="pvp-roster-rows"></div>
+            <button id="btn-pvp-leave" class="pvp-leave-btn" type="button">LEAVE PVP</button>
+          </div>
         </div>
 
         <div id="hud-timer-pill" class="hud-timer-pill">
@@ -54,6 +82,7 @@
         </div>
 
         <div class="hud-actions">
+          <button id="btn-pvp" class="hud-pill-btn hud-pvp-btn" type="button">PVP 2-4P</button>
           <button id="btn-mode" class="hud-pill-btn" type="button">BLITZ</button>
           <button id="btn-new-city" class="hud-pill-btn" type="button">NEW CITY</button>
           <button id="btn-leaderboard" class="hud-pill-btn hud-trophy-btn" type="button">
@@ -163,6 +192,151 @@
           <div id="leaderboard-scroll" class="lb-scroll allow-touch-scroll">
             <div id="leaderboard-list" class="lb-list"></div>
           </div>
+        </div>
+      </div>
+
+      <!-- 2-4 Player WebRTC PvP Matchmaking Modal -->
+      <div id="pvp-modal" role="dialog" aria-modal="true" aria-label="2-4 Player PvP Arena">
+        <div class="modal-header pvp-modal-header">
+          <div class="modal-tabs" role="tablist">
+            <button id="pvp-tab-quick" class="modal-tab active" type="button" role="tab">
+              QUICK
+            </button>
+            <button id="pvp-tab-lobbies" class="modal-tab" type="button" role="tab">
+              LOBBIES
+            </button>
+            <button id="pvp-tab-private" class="modal-tab" type="button" role="tab">
+              CODE / LINK
+            </button>
+          </div>
+          <span id="pvp-online-badge" class="pvp-online-badge">1 ONLINE</span>
+          <button id="btn-close-pvp" class="modal-close-btn" type="button" aria-label="Close">
+            ✕
+          </button>
+        </div>
+
+        <div class="handle-row pvp-handle-row">
+          <label class="handle-label" for="pvp-handle-input">HERO CALLSIGN</label>
+          <div class="handle-controls">
+            <input
+              id="pvp-handle-input"
+              type="text"
+              maxlength="20"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="HERO-01"
+            />
+            <button id="btn-pvp-save-handle" class="handle-save-btn" type="button">SAVE</button>
+          </div>
+        </div>
+
+        <div id="pvp-panel-quick" class="modal-panel active">
+          <div class="pvp-palette-row" aria-label="Hero Colors">
+            <span class="pvp-palette-pill"><span class="pvp-dot" style="background:#ff4b3e"></span>CRIMSON</span>
+            <span class="pvp-palette-pill"><span class="pvp-dot" style="background:#38bdf8"></span>COBALT</span>
+            <span class="pvp-palette-pill"><span class="pvp-dot" style="background:#34d399"></span>EMERALD</span>
+            <span class="pvp-palette-pill"><span class="pvp-dot" style="background:#c084fc"></span>AMETHYST</span>
+          </div>
+          <p class="pvp-desc">
+            Battle 2–4 superheroes in a destructible city! Every Punch, Meteor Slam, 3D Dash, Wall-Kick &amp; Hypernova damages rivals.
+          </p>
+          <button id="btn-pvp-quick-start" class="summary-btn primary" type="button">
+            FIND / HOST 2-4P QUICK MATCH
+          </button>
+          <div class="pvp-status-card">
+            <div id="pvp-quick-status-title" class="pvp-status-title">READY FOR BATTLE</div>
+            <div id="pvp-quick-status-sub" class="pvp-status-sub">
+              Joins an open 2–4P arena automatically or hosts one while you smash the city.
+            </div>
+          </div>
+          <div class="pvp-quick-actions">
+            <button id="btn-pvp-quick-close" class="summary-btn accent hidden" type="button">
+              SMASH IN CITY WHILE WAITING
+            </button>
+            <button id="btn-pvp-quick-cancel" class="summary-btn secondary hidden" type="button">
+              STOP SEARCH
+            </button>
+          </div>
+        </div>
+
+        <div id="pvp-panel-lobbies" class="modal-panel">
+          <div class="lb-toolbar">
+            <span id="pvp-lobby-status" class="lb-status">OPEN 2-4P ARENAS</span>
+            <button id="btn-pvp-refresh-lobbies" class="lb-refresh-btn" type="button">
+              REFRESH
+            </button>
+          </div>
+          <div id="pvp-lobby-scroll" class="lb-scroll pvp-lobby-scroll allow-touch-scroll">
+            <div id="pvp-lobby-list" class="lb-list"></div>
+          </div>
+          <div class="pvp-create-box">
+            <div class="pvp-create-title">HOST PUBLIC ARENA</div>
+            <input
+              id="pvp-room-name-input"
+              type="text"
+              maxlength="32"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Skyline Brawl"
+            />
+            <div class="pvp-select-row">
+              <select id="pvp-max-players-select" aria-label="Max Players">
+                <option value="4">4 PLAYERS</option>
+                <option value="3">3 PLAYERS</option>
+                <option value="2">2 PLAYERS</option>
+              </select>
+              <select id="pvp-target-kos-select" aria-label="Target KOs">
+                <option value="5">FIRST TO 5 KOs</option>
+                <option value="3">FIRST TO 3 KOs</option>
+                <option value="10">FIRST TO 10 KOs</option>
+              </select>
+            </div>
+            <button id="btn-pvp-create-room" class="summary-btn accent" type="button">
+              HOST PUBLIC ARENA
+            </button>
+          </div>
+        </div>
+
+        <div id="pvp-panel-private" class="modal-panel">
+          <div class="pvp-private-section">
+            <button id="btn-pvp-host-private" class="summary-btn primary" type="button">
+              CREATE PRIVATE ROOM CODE
+            </button>
+            <div id="pvp-private-code" class="pvp-private-code">-----</div>
+            <button id="btn-pvp-share-link" class="summary-btn secondary" type="button">
+              COPY / SHARE INVITE LINK
+            </button>
+          </div>
+          <div class="pvp-divider">OR JOIN A FRIEND</div>
+          <div class="handle-controls">
+            <input
+              id="pvp-join-code-input"
+              type="text"
+              maxlength="12"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="ENTER 5-CHAR CODE"
+            />
+            <button id="btn-pvp-join-code" class="handle-save-btn" type="button">JOIN</button>
+          </div>
+          <div id="pvp-private-status" class="pvp-private-status">
+            Share the code or invite link so up to 4 players drop into the same city.
+          </div>
+        </div>
+      </div>
+
+      <!-- PvP Victory / Rematch Overlay -->
+      <div id="pvp-victory-card" role="dialog" aria-modal="true" aria-label="PvP Match Complete">
+        <div id="pvp-victory-kicker" class="summary-kicker">PVP ARENA CHAMPION</div>
+        <div id="pvp-victory-winner" class="pvp-victory-winner">HERO WINS!</div>
+        <div id="pvp-victory-board" class="pvp-victory-board"></div>
+        <div class="summary-actions">
+          <button id="btn-pvp-rematch" class="summary-btn primary" type="button">
+            REMATCH IN NEW CITY
+          </button>
+          <button id="btn-pvp-victory-leave" class="summary-btn secondary" type="button">
+            LEAVE ARENA
+          </button>
         </div>
       </div>
 

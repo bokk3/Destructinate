@@ -14,6 +14,14 @@ export interface ProjectedScreenPos {
   visible: boolean;
 }
 
+export interface ProjectedLookPos {
+  x: number;
+  y: number;
+  visible: boolean;
+  distance: number;
+  lookDot: number;
+}
+
 const BASE_FOV = 62;
 
 const SKY_VERTEX_SHADER = /* glsl */ `
@@ -138,8 +146,12 @@ export class GameRenderer {
   private readonly movementVfx: MovementVfx;
   private readonly destructionVfx: DestructionVfx;
   private readonly heroModel: HeroModel;
+  private readonly remoteHeroes: HeroModel[];
+  private readonly remoteShadows: THREE.Mesh[];
   private readonly blobShadow: THREE.Mesh;
   private readonly blobShadowTex: THREE.CanvasTexture;
+  private readonly shadowGeom: THREE.PlaneGeometry;
+  private readonly shadowMat: THREE.MeshBasicMaterial;
   private readonly skyDome: THREE.Mesh;
   private readonly ground: THREE.Mesh;
 
@@ -148,6 +160,10 @@ export class GameRenderer {
   private readonly camDesiredPos = new THREE.Vector3();
   private readonly cameraTarget = new THREE.Vector3();
   private readonly projectScratch = new THREE.Vector3();
+  private readonly camDirScratch = new THREE.Vector3();
+  private readonly toTargetScratch = new THREE.Vector3();
+  private readonly queuedRemoteEvents: HeroActionEvent[] = [];
+  private readonly combinedActionEvents: HeroActionEvent[] = [];
 
   private trauma = 0;
   private shakeClock = 0;
@@ -219,21 +235,36 @@ export class GameRenderer {
     this.destructionVfx = new DestructionVfx();
     this.scene.add(this.movementVfx.group, this.destructionVfx.group);
 
-    this.heroModel = new HeroModel();
+    this.heroModel = new HeroModel(0);
     this.scene.add(this.heroModel.root);
 
     this.blobShadowTex = createBlobShadowTexture();
-    this.blobShadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.2, 2.2),
-      new THREE.MeshBasicMaterial({
-        map: this.blobShadowTex,
-        transparent: true,
-        depthWrite: false,
-      })
-    );
+    this.shadowGeom = new THREE.PlaneGeometry(2.2, 2.2);
+    this.shadowMat = new THREE.MeshBasicMaterial({
+      map: this.blobShadowTex,
+      transparent: true,
+      depthWrite: false,
+    });
+    this.blobShadow = new THREE.Mesh(this.shadowGeom, this.shadowMat);
     this.blobShadow.rotation.x = -Math.PI / 2;
     this.blobShadow.position.y = 0.03;
     this.scene.add(this.blobShadow);
+
+    this.remoteHeroes = [];
+    this.remoteShadows = [];
+    for (let i = 0; i < 3; i++) {
+      const rh = new HeroModel(i + 1);
+      rh.root.visible = false;
+      this.scene.add(rh.root);
+      this.remoteHeroes.push(rh);
+
+      const rs = new THREE.Mesh(this.shadowGeom, this.shadowMat);
+      rs.rotation.x = -Math.PI / 2;
+      rs.position.y = 0.03;
+      rs.visible = false;
+      this.scene.add(rs);
+      this.remoteShadows.push(rs);
+    }
   }
 
   addTrauma(amount: number): void {
@@ -304,6 +335,12 @@ export class GameRenderer {
     this.renderer.setSize(safeW, safeH, false);
   }
 
+  queueRemoteActionEvent(ev: HeroActionEvent): void {
+    if (this.queuedRemoteEvents.length < 32) {
+      this.queuedRemoteEvents.push(ev);
+    }
+  }
+
   projectWorldToScreen(
     wx: number,
     wy: number,
@@ -326,6 +363,44 @@ export class GameRenderer {
       out.y <= viewportH + 40;
   }
 
+  projectWorldWithLookFactor(
+    wx: number,
+    wy: number,
+    wz: number,
+    viewportW: number,
+    viewportH: number,
+    out: ProjectedLookPos
+  ): void {
+    this.toTargetScratch.set(
+      wx - this.camera.position.x,
+      wy - this.camera.position.y,
+      wz - this.camera.position.z
+    );
+    const dist = this.toTargetScratch.length();
+    out.distance = dist;
+    if (dist < 0.05) {
+      out.visible = false;
+      out.lookDot = 0;
+      return;
+    }
+    this.toTargetScratch.multiplyScalar(1 / dist);
+    this.camera.getWorldDirection(this.camDirScratch);
+    out.lookDot = this.camDirScratch.dot(this.toTargetScratch);
+
+    this.projectScratch.set(wx, wy, wz).project(this.camera);
+    if (this.projectScratch.z > 1 || this.projectScratch.z < -1) {
+      out.visible = false;
+      return;
+    }
+    out.x = (this.projectScratch.x * 0.5 + 0.5) * viewportW;
+    out.y = (-this.projectScratch.y * 0.5 + 0.5) * viewportH;
+    out.visible =
+      out.x >= -40 &&
+      out.x <= viewportW + 40 &&
+      out.y >= -20 &&
+      out.y <= viewportH + 40;
+  }
+
   render(
     sim: Simulation,
     alpha: number,
@@ -337,8 +412,17 @@ export class GameRenderer {
     particleScale: number,
     cameraZoom = 1.0
   ): void {
+    this.combinedActionEvents.length = 0;
+    for (let i = 0; i < actionEvents.length; i++) {
+      this.combinedActionEvents.push(actionEvents[i]);
+    }
+    for (let i = 0; i < this.queuedRemoteEvents.length; i++) {
+      this.combinedActionEvents.push(this.queuedRemoteEvents[i]);
+    }
+    this.queuedRemoteEvents.length = 0;
+
     this.cityRenderer.sync(sim.city, sim.debris, sim.traffic);
-    this.accumulateTraumaFromEvents(sim, destructionEvents, actionEvents);
+    this.accumulateTraumaFromEvents(sim, destructionEvents, this.combinedActionEvents);
 
     const p = sim.state.player;
 
@@ -348,11 +432,16 @@ export class GameRenderer {
       p.prevPos[2] + (p.pos[2] - p.prevPos[2]) * alpha
     );
 
+    const localVisible = p.koRespawnTimer <= 0;
+    this.heroModel.root.visible = localVisible;
+    this.heroModel.setColorSlot(p.colorSlot);
     this.heroModel.root.position.copy(this.heroInterpPos);
     this.heroModel.root.rotation.y = p.yaw;
 
     const horizSpeed = Math.hypot(p.vel[0], p.vel[2]);
-    this.heroModel.update(p, horizSpeed, frameDt);
+    if (localVisible) {
+      this.heroModel.update(p, horizSpeed, frameDt);
+    }
 
     const surfaceY = sim.getGroundHeightAt(
       this.heroInterpPos.x,
@@ -361,11 +450,53 @@ export class GameRenderer {
     );
     const heightAboveSurface = Math.max(0, this.heroInterpPos.y - surfaceY);
     const heightScale = Math.max(0.4, 1.0 - heightAboveSurface * 0.035);
+    this.blobShadow.visible = localVisible;
     this.blobShadow.position.set(this.heroInterpPos.x, surfaceY + 0.03, this.heroInterpPos.z);
     this.blobShadow.scale.set(heightScale, heightScale, 1);
 
-    this.movementVfx.update(sim, actionEvents, this.heroInterpPos, surfaceY, frameDt, particleScale);
-    this.destructionVfx.update(sim, destructionEvents, actionEvents, frameDt, particleScale);
+    // Sync up to 3 remote PvP rivals
+    for (let i = 0; i < this.remoteHeroes.length; i++) {
+      const rh = this.remoteHeroes[i];
+      const rs = this.remoteShadows[i];
+      if (i >= sim.remotePlayers.length) {
+        rh.root.visible = false;
+        rs.visible = false;
+        continue;
+      }
+      const rp = sim.remotePlayers[i];
+      const rpVisible = rp.koRespawnTimer <= 0 && rp.hp > 0;
+      rh.root.visible = rpVisible;
+      rs.visible = rpVisible;
+      if (!rpVisible) continue;
+
+      rh.setColorSlot(rp.colorSlot);
+      rh.root.position.set(rp.pos[0], rp.pos[1], rp.pos[2]);
+      rh.root.rotation.y = rp.yaw;
+      const rSpeed = Math.hypot(rp.vel[0], rp.vel[2]);
+      rh.update(rp, rSpeed, frameDt);
+
+      const rGroundY = sim.getGroundHeightAt(rp.pos[0], rp.pos[2], rp.pos[1]);
+      const rHeight = Math.max(0, rp.pos[1] - rGroundY);
+      const rScale = Math.max(0.4, 1.0 - rHeight * 0.035);
+      rs.position.set(rp.pos[0], rGroundY + 0.03, rp.pos[2]);
+      rs.scale.set(rScale, rScale, 1);
+    }
+
+    this.movementVfx.update(
+      sim,
+      this.combinedActionEvents,
+      this.heroInterpPos,
+      surfaceY,
+      frameDt,
+      particleScale
+    );
+    this.destructionVfx.update(
+      sim,
+      destructionEvents,
+      this.combinedActionEvents,
+      frameDt,
+      particleScale
+    );
 
     // Dynamic FOV kick during Dashes, Super Jumps, Slams & Overdrive
     const targetFov =
@@ -439,13 +570,16 @@ export class GameRenderer {
 
   dispose(): void {
     this.heroModel.dispose();
+    for (let i = 0; i < this.remoteHeroes.length; i++) {
+      this.remoteHeroes[i].dispose();
+    }
     this.destructionVfx.dispose();
     this.movementVfx.dispose();
     this.cityRenderer.dispose();
     this.textures.dispose();
     this.blobShadowTex.dispose();
-    this.blobShadow.geometry.dispose();
-    (this.blobShadow.material as THREE.Material).dispose();
+    this.shadowGeom.dispose();
+    this.shadowMat.dispose();
     this.skyDome.geometry.dispose();
     (this.skyDome.material as THREE.Material).dispose();
     this.ground.geometry.dispose();

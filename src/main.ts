@@ -7,6 +7,8 @@ import {
 import { SoundEngine } from './audio/SoundEngine';
 import { InputController } from './input/InputController';
 import { ApiClient, generateSafeId } from './net/ApiClient';
+import { PvpNetworkManager } from './net/PvpNetworkManager';
+import type { PvpPlayerPosePacket, PvpRosterPlayer } from './net/PvpProtocol';
 import { GameRenderer } from './render/GameRenderer';
 import { PerformanceScaler } from './render/PerformanceScaler';
 import { CellKind } from './sim/CityTypes';
@@ -119,6 +121,30 @@ function main(): void {
 
   let hitStopMs = 0;
   let accumulator = 0;
+  let poseSendAccum = 0;
+  let wasLocalKo = false;
+  let latestRoster: PvpRosterPlayer[] = [];
+
+  const outboundPose: PvpPlayerPosePacket = {
+    id: '',
+    p: [0, 0, 0],
+    v: [0, 0, 0],
+    y: 0,
+    f: 0,
+    jc: 0,
+    ju: 0,
+    ps: 0,
+    pt: 0,
+    dt: 0,
+    ot: 0,
+    hp: 100,
+    inv: 0,
+    ko: 0,
+  };
+
+  const makeFreshSeed = (): number => {
+    return ((Date.now() ^ (sim.state.tick * 2654435761)) >>> 0) || DEFAULT_WORLD_SEED;
+  };
 
   const startNewRun = (mode: RunMode, nextSeed: number): void => {
     currentSeed = nextSeed >>> 0;
@@ -132,18 +158,302 @@ function main(): void {
     accumulator = 0;
   };
 
-  const makeFreshSeed = (): number => {
-    return ((Date.now() ^ (sim.state.tick * 2654435761)) >>> 0) || DEFAULT_WORLD_SEED;
+  const syncRemoteRosterToSim = (roster: readonly PvpRosterPlayer[]): void => {
+    latestRoster = roster.map((r) => ({ ...r }));
+    const localPeerId = pvp.localPeerId;
+    sim.state.player.colorSlot = pvp.assignedSlot;
+
+    const aliveIds = new Set<string>();
+    for (let i = 0; i < roster.length; i++) {
+      const entry = roster[i];
+      if (entry.peerId === localPeerId) {
+        sim.state.player.kos = entry.kos;
+        sim.state.player.deaths = entry.deaths;
+        sim.state.player.colorSlot = entry.colorSlot;
+        continue;
+      }
+      aliveIds.add(entry.peerId);
+      const rp = sim.upsertRemotePlayer(entry.peerId, entry.handle, entry.colorSlot);
+      rp.hp = entry.hp;
+      rp.maxHp = entry.maxHp;
+      rp.kos = entry.kos;
+      rp.deaths = entry.deaths;
+    }
+
+    for (let i = sim.remotePlayers.length - 1; i >= 0; i--) {
+      if (!aliveIds.has(sim.remotePlayers[i].actorId)) {
+        sim.removeRemotePlayer(sim.remotePlayers[i].actorId);
+      }
+    }
+
+    hud.updatePvpRoster(
+      roster,
+      pvp.hostedRoomCode,
+      pvp.hostedTargetKos,
+      pvp.hostedMaxPlayers,
+      localPeerId,
+      pvp.pingMs
+    );
   };
+
+  const pvp: PvpNetworkManager = new PvpNetworkManager(
+    api.getHandle(),
+    {
+      getWorldSeed: () => sim.state.seed,
+      getDestroyedCellIds: () => sim.city.getDestroyedCellIds(),
+      getNextRematchSeed: () => makeFreshSeed(),
+    },
+    {
+      onPresenceUpdated: (snap) => {
+        hud.updatePvpPresence(snap);
+      },
+      onStatusChange: (status, detail) => {
+        hud.updatePvpStatus(status, detail);
+        if (status === 'disconnected') {
+          latestRoster = [];
+          wasLocalKo = false;
+          sim.clearRemotePlayers();
+          sim.state.player.colorSlot = 0;
+          sim.state.player.hp = 100;
+          sim.state.player.koRespawnTimer = 0;
+          sim.state.player.invulnTimer = 0;
+          if (detail) {
+            hud.showPublicToast(detail.toUpperCase());
+          }
+        }
+      },
+      onWelcome: (msg) => {
+        currentSeed = msg.worldSeed >>> 0;
+        currentRunId = generateSafeId();
+        transport.dispose();
+        transport = new LocalLoopbackTransport(currentSeed, 'hero-local');
+        sim = new Simulation(transport.worldSeed, transport.localActorId, 'sandbox');
+        sim.city.applyDestroyedCellIds(msg.destroyedCellIds);
+        sim.spawnLocalAtSlot(msg.assignedSlot, true);
+        wasLocalKo = false;
+        syncRemoteRosterToSim(msg.roster);
+        renderer.resetCity(sim);
+        hud.resetForNewRun(sim);
+        hud.closePvpModal();
+        hud.showPublicToast(`JOINED ROOM ${msg.roomCode}!`);
+        hitStopMs = 0;
+        accumulator = 0;
+      },
+      onRosterSync: (roster) => {
+        syncRemoteRosterToSim(roster);
+      },
+      onRemotePose: (pose) => {
+        let rp = null;
+        for (let i = 0; i < sim.remotePlayers.length; i++) {
+          if (sim.remotePlayers[i].actorId === pose.id) {
+            rp = sim.remotePlayers[i];
+            break;
+          }
+        }
+        if (!rp) return;
+
+        if (pose.pt > 0.16 && rp.punchAnimTimer <= 0.05) {
+          renderer.queueRemoteActionEvent({
+            type: 'punch',
+            tick: sim.state.tick,
+            actorId: rp.actorId,
+            pos: [pose.p[0], pose.p[1] + 1.0, pose.p[2]],
+            power: pose.ps >= 2 ? 1.3 : 1.0,
+          });
+        }
+        const incomingSlam = (pose.f & 4) !== 0;
+        const incomingGrounded = (pose.f & 1) !== 0;
+        if (!incomingSlam && rp.isSlamming && incomingGrounded) {
+          renderer.queueRemoteActionEvent({
+            type: 'slam',
+            tick: sim.state.tick,
+            actorId: rp.actorId,
+            pos: [pose.p[0], pose.p[1], pose.p[2]],
+            power: 1.0,
+          });
+        }
+
+        const jumpDistSq =
+          (pose.p[0] - rp.pos[0]) * (pose.p[0] - rp.pos[0]) +
+          (pose.p[1] - rp.pos[1]) * (pose.p[1] - rp.pos[1]) +
+          (pose.p[2] - rp.pos[2]) * (pose.p[2] - rp.pos[2]);
+
+        rp.targetPos[0] = pose.p[0];
+        rp.targetPos[1] = pose.p[1];
+        rp.targetPos[2] = pose.p[2];
+        if (jumpDistSq > 40 * 40) {
+          rp.pos[0] = pose.p[0];
+          rp.pos[1] = pose.p[1];
+          rp.pos[2] = pose.p[2];
+          rp.prevPos[0] = pose.p[0];
+          rp.prevPos[1] = pose.p[1];
+          rp.prevPos[2] = pose.p[2];
+        }
+        rp.vel[0] = pose.v[0];
+        rp.vel[1] = pose.v[1];
+        rp.vel[2] = pose.v[2];
+        rp.targetYaw = pose.y;
+        rp.grounded = incomingGrounded;
+        rp.onWall = (pose.f & 2) !== 0;
+        rp.isSlamming = incomingSlam;
+        rp.jumpCharge = pose.jc;
+        rp.jumpsUsed = pose.ju;
+        rp.punchComboStep = pose.ps;
+        rp.punchAnimTimer = pose.pt;
+        rp.dashTimer = pose.dt;
+        rp.overdriveTimer = pose.ot;
+        rp.hp = pose.hp;
+        rp.invulnTimer = pose.inv;
+        rp.koRespawnTimer = pose.ko;
+      },
+      onRemoteWorldRadial: (msg) => {
+        sim.applyRemoteWorldRadial(msg.id, msg.pos, msg.r, msg.dmg, msg.imp, msg.dt);
+      },
+      onPvpDamage: (msg) => {
+        hud.spawnCombatPopup(
+          `-${msg.damage} HP`,
+          msg.impactPos[0],
+          msg.impactPos[1] + 0.8,
+          msg.impactPos[2],
+          'damage'
+        );
+        renderer.queueRemoteActionEvent({
+          type: msg.move === 'slam' || msg.move === 'hypernova' ? 'slam' : 'punch',
+          tick: sim.state.tick,
+          actorId: msg.attackerId,
+          pos: [msg.impactPos[0], msg.impactPos[1], msg.impactPos[2]],
+          power: msg.damage >= 28 ? 1.35 : 1.0,
+        });
+
+        if (msg.targetId === pvp.localPeerId) {
+          sim.applyLocalPvpDamage(msg.newHp, msg.impulse[0], msg.impulse[1], msg.impulse[2]);
+          renderer.addTrauma(0.55);
+          hud.triggerDamageFlash();
+          sound.playPvpHit(true, msg.newHp <= 0);
+        } else {
+          for (let i = 0; i < sim.remotePlayers.length; i++) {
+            const rp = sim.remotePlayers[i];
+            if (rp.actorId === msg.targetId) {
+              rp.hp = msg.newHp;
+              if (msg.newHp <= 0) {
+                rp.koRespawnTimer = 2.4;
+              }
+              break;
+            }
+          }
+          if (msg.attackerId === pvp.localPeerId) {
+            sim.grantCombatXp(120, 2);
+            sound.playPvpHit(false, msg.newHp <= 0);
+          }
+        }
+
+        if (latestRoster.length > 0) {
+          for (let i = 0; i < latestRoster.length; i++) {
+            if (latestRoster[i].peerId === msg.targetId) {
+              latestRoster[i].hp = msg.newHp;
+              break;
+            }
+          }
+          hud.updatePvpRoster(
+            latestRoster,
+            pvp.hostedRoomCode,
+            pvp.hostedTargetKos,
+            pvp.hostedMaxPlayers,
+            pvp.localPeerId,
+            pvp.pingMs
+          );
+        }
+      },
+      onPvpKo: (msg) => {
+        renderer.queueRemoteActionEvent({
+          type: 'explosion',
+          tick: sim.state.tick,
+          actorId: msg.attackerId,
+          pos: [msg.impactPos[0], msg.impactPos[1], msg.impactPos[2]],
+          power: 1.2,
+        });
+        hud.showPublicToast(`${msg.attackerName} KO'd ${msg.targetName}!`);
+        if (msg.attackerId === pvp.localPeerId) {
+          sim.grantCombatXp(400, 5);
+        }
+      },
+      onPvpRespawn: (msg) => {
+        if (msg.actorId !== pvp.localPeerId) {
+          for (let i = 0; i < sim.remotePlayers.length; i++) {
+            const rp = sim.remotePlayers[i];
+            if (rp.actorId === msg.actorId) {
+              rp.pos[0] = msg.pos[0];
+              rp.pos[1] = msg.pos[1];
+              rp.pos[2] = msg.pos[2];
+              rp.prevPos[0] = msg.pos[0];
+              rp.prevPos[1] = msg.pos[1];
+              rp.prevPos[2] = msg.pos[2];
+              rp.targetPos[0] = msg.pos[0];
+              rp.targetPos[1] = msg.pos[1];
+              rp.targetPos[2] = msg.pos[2];
+              rp.vel[0] = 0;
+              rp.vel[1] = 0;
+              rp.vel[2] = 0;
+              rp.hp = msg.hp;
+              rp.koRespawnTimer = 0;
+              rp.invulnTimer = 2.2;
+              break;
+            }
+          }
+        }
+        renderer.queueRemoteActionEvent({
+          type: 'level_up',
+          tick: sim.state.tick,
+          actorId: msg.actorId,
+          pos: [msg.pos[0], msg.pos[1], msg.pos[2]],
+          power: 1,
+        });
+      },
+      onMatchOver: (msg) => {
+        hud.showPvpVictory(msg.winnerName, msg.winnerSlot, msg.roster, pvp.role === 'HOST');
+      },
+      onRematch: (msg) => {
+        currentSeed = msg.worldSeed >>> 0;
+        currentRunId = generateSafeId();
+        transport.dispose();
+        transport = new LocalLoopbackTransport(currentSeed, 'hero-local');
+        sim = new Simulation(transport.worldSeed, transport.localActorId, 'sandbox');
+        sim.spawnLocalAtSlot(pvp.assignedSlot, true);
+        wasLocalKo = false;
+        syncRemoteRosterToSim(msg.roster);
+        renderer.resetCity(sim);
+        hud.resetForNewRun(sim);
+        hud.hidePvpVictory();
+        hud.showPublicToast('NEW ARENA REMATCH — FIGHT!');
+        hitStopMs = 0;
+        accumulator = 0;
+      },
+      onPingUpdated: (pingMs) => {
+        hud.updatePvpPing(pingMs);
+      },
+    }
+  );
 
   const hud = new HudController(
     api,
     {
       onToggleMode: () => {
+        if (pvp.inMatch) {
+          hud.showPublicToast('LEAVE PVP FOR SOLO BLITZ TIMER');
+          return;
+        }
         const nextMode: RunMode = sim.state.mode === 'blitz' ? 'sandbox' : 'blitz';
         sim.setMode(nextMode);
       },
       onNewCity: () => {
+        if (pvp.inMatch) {
+          if (pvp.role === 'HOST') {
+            pvp.requestRematch();
+          } else {
+            hud.showPublicToast('ONLY HOST CAN REGENERATE PVP CITY');
+          }
+          return;
+        }
         startNewRun(sim.state.mode, makeFreshSeed());
       },
       onToggleMute: () => {
@@ -155,9 +465,17 @@ function main(): void {
         return sound.toggleMusic();
       },
       onPlayAgain: () => {
+        if (pvp.inMatch) {
+          if (pvp.role === 'HOST') pvp.requestRematch();
+          return;
+        }
         startNewRun('blitz', makeFreshSeed());
       },
       onPlaySeed: (seed: number) => {
+        if (pvp.inMatch) {
+          hud.showPublicToast('LEAVE PVP TO PLAY CUSTOM SEEDS');
+          return;
+        }
         startNewRun('blitz', seed);
       },
       onSwitchToSandbox: () => {
@@ -168,12 +486,58 @@ function main(): void {
       },
       getCurrentRunId: () => currentRunId,
       getLatestSim: () => sim,
+      onPvpQuickMatch: async (onStatus, isCancelled) => {
+        sim.setMode('sandbox');
+        await pvp.quickMatch(onStatus, isCancelled);
+        if (pvp.inMatch && pvp.role === 'HOST') {
+          sim.spawnLocalAtSlot(0, true);
+        }
+      },
+      onPvpCreatePublicRoom: async (roomName, maxPlayers, targetKos) => {
+        sim.setMode('sandbox');
+        const code = await pvp.createLobbyRoom(roomName, maxPlayers, targetKos, false);
+        sim.spawnLocalAtSlot(0, true);
+        return code;
+      },
+      onPvpCreatePrivateRoom: async () => {
+        sim.setMode('sandbox');
+        const code = await pvp.createLobbyRoom(`${api.getHandle()}'s Private Room`, 4, 5, false);
+        sim.spawnLocalAtSlot(0, true);
+        return code;
+      },
+      onPvpJoinCode: async (code) => {
+        const ok = await pvp.connectToPeer(code);
+        return ok;
+      },
+      onPvpFetchLobbies: () => pvp.fetchLobbyRooms(),
+      onPvpSubscribeLobbies: (onUpdate) => pvp.subscribeToLobbyUpdates(onUpdate),
+      onPvpLeave: () => pvp.disconnect(),
+      onPvpRematch: () => pvp.requestRematch(),
+      onHandleChanged: (newHandle) => {
+        pvp.setHandle(newHandle);
+      },
+      isPvpHost: () => pvp.role === 'HOST',
+      isPvpInMatch: () => pvp.inMatch,
     },
     sound.isMuted(),
     sound.isMusicMuted()
   );
 
-  void hud.refreshCareerProfile();
+  void hud.refreshCareerProfile().then(() => {
+    pvp.setHandle(api.getHandle());
+  });
+
+  // Auto-join ?room=CODE invite URL if present
+  const inviteCode = new URLSearchParams(window.location.search).get('room');
+  if (inviteCode && inviteCode.trim().length >= 3) {
+    window.history.replaceState({}, '', window.location.pathname);
+    hud.showPublicToast(`JOINING INVITE ${inviteCode.toUpperCase()}...`);
+    void pvp.connectToPeer(inviteCode).then((ok) => {
+      if (!ok) {
+        hud.showPublicToast('ROOM UNREACHABLE OR FULL');
+      }
+    });
+  }
 
   const syncViewport = (): void => {
     const [w, h] = getViewportSize();
@@ -222,6 +586,23 @@ function main(): void {
         sim.step(tickCommands);
         transport.publishEvents(sim.events);
 
+        if (pvp.inMatch) {
+          for (let i = 0; i < sim.pvpHits.length; i++) {
+            const hit = sim.pvpHits[i];
+            pvp.sendHitClaim(hit.targetId, hit.damage, hit.impulse, hit.impactPos, hit.move);
+          }
+          for (let i = 0; i < sim.worldRadials.length; i++) {
+            const rad = sim.worldRadials[i];
+            pvp.sendWorldRadial(rad.pos, rad.radius, rad.maxDamage, rad.baseImpulse, rad.damageType);
+          }
+          const isLocalKo = sim.state.player.koRespawnTimer > 0;
+          if (wasLocalKo && !isLocalKo) {
+            const spawnPos = sim.spawnLocalAtSlot(pvp.assignedSlot, false);
+            pvp.sendRespawn(spawnPos);
+          }
+          wasLocalKo = sim.state.player.koRespawnTimer > 0;
+        }
+
         for (let i = 0; i < sim.events.length; i++) {
           frameDestructionEvents.push(sim.events[i]);
         }
@@ -239,6 +620,34 @@ function main(): void {
     }
 
     const p = sim.state.player;
+    if (pvp.inMatch) {
+      sim.interpolateRemotePlayers(rawDtSec);
+      poseSendAccum += rawDtSec;
+      if (poseSendAccum >= 0.05) {
+        poseSendAccum = 0;
+        outboundPose.id = pvp.localPeerId;
+        outboundPose.p[0] = p.pos[0];
+        outboundPose.p[1] = p.pos[1];
+        outboundPose.p[2] = p.pos[2];
+        outboundPose.v[0] = p.vel[0];
+        outboundPose.v[1] = p.vel[1];
+        outboundPose.v[2] = p.vel[2];
+        outboundPose.y = p.yaw;
+        outboundPose.f =
+          (p.grounded ? 1 : 0) | (p.onWall ? 2 : 0) | (p.isSlamming ? 4 : 0);
+        outboundPose.jc = p.jumpCharge;
+        outboundPose.ju = p.jumpsUsed;
+        outboundPose.ps = p.punchComboStep;
+        outboundPose.pt = p.punchAnimTimer;
+        outboundPose.dt = p.dashTimer;
+        outboundPose.ot = p.overdriveTimer;
+        outboundPose.hp = p.hp;
+        outboundPose.inv = p.invulnTimer;
+        outboundPose.ko = p.koRespawnTimer;
+        pvp.sendPose(outboundPose);
+      }
+    }
+
     const speed3d = Math.hypot(p.vel[0], p.vel[1], p.vel[2]);
     sound.updateFrame(speed3d, p.jumpCharge, p.grounded, p.combo, p.overdriveTimer > 0);
     sound.processEvents(sim, frameDestructionEvents, frameActionEvents);

@@ -783,4 +783,71 @@ export class SoundEngine {
       osc.stop(t + 0.36);
     }
   }
+
+  playPvpHit(isVictim: boolean, isKo: boolean): void {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running' || !this.masterGain) return;
+    const ctx = this.ctx;
+    const dest = this.masterGain;
+    const now = ctx.currentTime;
+
+    if (isKo) {
+      this.playExplosion();
+      const notes = isVictim ? [311.13, 233.08, 155.56] : [523.25, 659.25, 987.77];
+      const waveType: OscillatorType = isVictim ? 'sawtooth' : 'triangle';
+      for (let i = 0; i < notes.length; i++) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const t = now + i * 0.055;
+        osc.type = waveType;
+        osc.frequency.setValueAtTime(notes[i], t);
+        gain.gain.setValueAtTime(isVictim ? 0.14 : 0.16, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+        osc.connect(gain);
+        gain.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.3);
+      }
+      return;
+    }
+
+    if (isVictim) {
+      const saw = ctx.createOscillator();
+      const sine = ctx.createOscillator();
+      const gain = ctx.createGain();
+      saw.type = 'sawtooth';
+      sine.type = 'sine';
+      saw.frequency.setValueAtTime(135, now);
+      saw.frequency.exponentialRampToValueAtTime(36, now + 0.22);
+      sine.frequency.setValueAtTime(135, now);
+      sine.frequency.exponentialRampToValueAtTime(36, now + 0.22);
+      gain.gain.setValueAtTime(0.24, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.23);
+      saw.connect(gain);
+      sine.connect(gain);
+      gain.connect(dest);
+      saw.start(now);
+      sine.start(now);
+      saw.stop(now + 0.24);
+      sine.stop(now + 0.24);
+    } else {
+      const oscA = ctx.createOscillator();
+      const oscB = ctx.createOscillator();
+      const gain = ctx.createGain();
+      oscA.type = 'triangle';
+      oscB.type = 'triangle';
+      oscA.frequency.setValueAtTime(740, now);
+      oscA.frequency.exponentialRampToValueAtTime(1108.73, now + 0.11);
+      oscB.frequency.setValueAtTime(740 * 1.5, now);
+      oscB.frequency.exponentialRampToValueAtTime(1108.73 * 1.25, now + 0.11);
+      gain.gain.setValueAtTime(0.14, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      oscA.connect(gain);
+      oscB.connect(gain);
+      gain.connect(dest);
+      oscA.start(now);
+      oscB.start(now);
+      oscA.stop(now + 0.13);
+      oscB.stop(now + 0.13);
+    }
+  }
 }

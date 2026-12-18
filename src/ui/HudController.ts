@@ -1,6 +1,16 @@
 import type { ApiClient, LeaderboardEntry, PlayerProfile } from '../net/ApiClient';
-import type { GameRenderer, ProjectedScreenPos } from '../render/GameRenderer';
+import type {
+  PvpLobbyRoom,
+  PvpLobbySnapshot,
+  PvpRosterPlayer,
+} from '../net/PvpProtocol';
+import type {
+  GameRenderer,
+  ProjectedLookPos,
+  ProjectedScreenPos,
+} from '../render/GameRenderer';
 import { ARENA_HALF_EXTENT, CELL_SIZE } from '../shared/constants';
+import { getHeroPalette } from '../shared/heroPalettes';
 import { CellKind } from '../sim/CityTypes';
 import type { Simulation } from '../sim/Simulation';
 import { getComboMultiplier, xpForLevel } from '../sim/progression';
@@ -8,6 +18,9 @@ import type { DestructionEvent, HeroActionEvent } from '../sim/protocol';
 import type { RunMode } from '../sim/types';
 
 const XP_POPUP_POOL_SIZE = 24;
+const PVP_NAMEPLATE_POOL_SIZE = 3;
+
+type PopupVariant = 'normal' | 'gold' | 'cyan' | 'collapse' | 'damage';
 
 interface PopupSlot {
   el: HTMLDivElement;
@@ -17,6 +30,17 @@ interface PopupSlot {
   wz: number;
   age: number;
   maxAge: number;
+}
+
+interface NameplateSlot {
+  root: HTMLDivElement;
+  dotEl: HTMLSpanElement;
+  nameEl: HTMLSpanElement;
+  hpFillEl: HTMLDivElement;
+  hpValEl: HTMLSpanElement;
+  lastHandle: string;
+  lastSlot: number;
+  lastHp: number;
 }
 
 export interface HudCallbacks {
@@ -30,6 +54,24 @@ export interface HudCallbacks {
   onModalVisibilityChange: (open: boolean) => void;
   getCurrentRunId: () => string;
   getLatestSim: () => Simulation;
+  onPvpQuickMatch: (
+    onStatus: (title: string, sub: string) => void,
+    isCancelled: () => boolean
+  ) => Promise<void>;
+  onPvpCreatePublicRoom: (
+    roomName: string,
+    maxPlayers: number,
+    targetKos: number
+  ) => Promise<string>;
+  onPvpCreatePrivateRoom: () => Promise<string>;
+  onPvpJoinCode: (code: string) => Promise<boolean>;
+  onPvpFetchLobbies: () => Promise<PvpLobbySnapshot>;
+  onPvpSubscribeLobbies: (onUpdate: (rooms: PvpLobbyRoom[]) => void) => () => void;
+  onPvpLeave: () => Promise<void>;
+  onPvpRematch: () => void;
+  onHandleChanged: (newHandle: string) => void;
+  isPvpHost: () => boolean;
+  isPvpInMatch: () => boolean;
 }
 
 function formatTime(seconds: number): string {
@@ -69,6 +111,58 @@ export class HudController {
   private readonly btnLeaderboardEl: HTMLButtonElement;
   private readonly btnMusicEl: HTMLButtonElement;
   private readonly btnMuteEl: HTMLButtonElement;
+  private readonly btnPvpEl: HTMLButtonElement;
+
+  private readonly hudColorDotEl: HTMLElement;
+  private readonly hudHpFillEl: HTMLElement;
+  private readonly hudHpTextEl: HTMLElement;
+  private readonly hudKoStatusEl: HTMLElement;
+  private readonly damageFlashEl: HTMLElement;
+
+  private readonly pvpRosterCardEl: HTMLElement;
+  private readonly pvpRoomBadgeEl: HTMLElement;
+  private readonly btnPvpCopyCodeEl: HTMLButtonElement;
+  private readonly pvpPingBadgeEl: HTMLElement;
+  private readonly pvpGoalLineEl: HTMLElement;
+  private readonly pvpRosterRowsEl: HTMLElement;
+  private readonly btnPvpLeaveEl: HTMLButtonElement;
+
+  private readonly pvpModalEl: HTMLElement;
+  private readonly pvpTabQuickEl: HTMLButtonElement;
+  private readonly pvpTabLobbiesEl: HTMLButtonElement;
+  private readonly pvpTabPrivateEl: HTMLButtonElement;
+  private readonly pvpPanelQuickEl: HTMLElement;
+  private readonly pvpPanelLobbiesEl: HTMLElement;
+  private readonly pvpPanelPrivateEl: HTMLElement;
+  private readonly pvpOnlineBadgeEl: HTMLElement;
+  private readonly btnClosePvpEl: HTMLButtonElement;
+  private readonly pvpHandleInputEl: HTMLInputElement;
+  private readonly btnPvpSaveHandleEl: HTMLButtonElement;
+  private readonly btnPvpQuickStartEl: HTMLButtonElement;
+  private readonly pvpQuickStatusTitleEl: HTMLElement;
+  private readonly pvpQuickStatusSubEl: HTMLElement;
+  private readonly btnPvpQuickCloseEl: HTMLButtonElement;
+  private readonly btnPvpQuickCancelEl: HTMLButtonElement;
+  private readonly pvpLobbyStatusEl: HTMLElement;
+  private readonly btnPvpRefreshLobbiesEl: HTMLButtonElement;
+  private readonly pvpLobbyListEl: HTMLElement;
+  private readonly pvpRoomNameInputEl: HTMLInputElement;
+  private readonly pvpMaxPlayersSelectEl: HTMLSelectElement;
+  private readonly pvpTargetKosSelectEl: HTMLSelectElement;
+  private readonly btnPvpCreateRoomEl: HTMLButtonElement;
+  private readonly btnPvpHostPrivateEl: HTMLButtonElement;
+  private readonly pvpPrivateCodeEl: HTMLElement;
+  private readonly btnPvpShareLinkEl: HTMLButtonElement;
+  private readonly pvpJoinCodeInputEl: HTMLInputElement;
+  private readonly btnPvpJoinCodeEl: HTMLButtonElement;
+  private readonly pvpPrivateStatusEl: HTMLElement;
+
+  private readonly pvpVictoryCardEl: HTMLElement;
+  private readonly pvpVictoryKickerEl: HTMLElement;
+  private readonly pvpVictoryWinnerEl: HTMLElement;
+  private readonly pvpVictoryBoardEl: HTMLElement;
+  private readonly btnPvpRematchEl: HTMLButtonElement;
+  private readonly btnPvpVictoryLeaveEl: HTMLButtonElement;
 
   private readonly radarCanvas: HTMLCanvasElement;
   private readonly radarCtx: CanvasRenderingContext2D | null;
@@ -105,8 +199,16 @@ export class HudController {
   private readonly lbListEl: HTMLElement;
 
   private readonly popupSlots: PopupSlot[] = [];
+  private readonly nameplateSlots: NameplateSlot[] = [];
   private popupCursor = 0;
   private readonly projScratch: ProjectedScreenPos = { x: 0, y: 0, visible: false };
+  private readonly lookProjScratch: ProjectedLookPos = {
+    x: 0,
+    y: 0,
+    visible: false,
+    distance: 0,
+    lookDot: 0,
+  };
   private readonly centerScratch: [number, number] = [0, 0];
 
   private lastScore = -1;
@@ -120,19 +222,30 @@ export class HudController {
   private lastRunFinished = false;
   private lastIntegrityPct = -1;
   private lastIntegrityVisible = false;
+  private lastHpRounded = -1;
+  private lastColorSlot = -1;
+  private lastShielded = false;
+  private lastKoText = '';
 
   private prevXpSnapshot = 0;
   private timeBonusTimer = 0;
   private styleCalloutTimer = 0;
+  private damageFlashTimer = 0;
   private xpPopupCooldown = 0;
   private pendingPopupXp = 0;
   private pendingPopupX = 0;
   private pendingPopupY = 0;
   private pendingPopupZ = 0;
-  private pendingPopupVariant: 'normal' | 'gold' | 'cyan' | 'collapse' = 'normal';
+  private pendingPopupVariant: PopupVariant = 'normal';
   private pendingPopupLabel = '';
   private radarFrameCounter = 0;
   private modalOpen = false;
+  private pvpModalOpen = false;
+  private pvpVictoryOpen = false;
+  private currentRoomCode = '';
+  private quickSearchGen = 0;
+  private quickSearchCancelled = false;
+  private lobbyUnsubscribe: (() => void) | null = null;
   private currentRunSubmitted = false;
 
   constructor(
@@ -158,6 +271,58 @@ export class HudController {
     this.btnLeaderboardEl = this.req('btn-leaderboard') as HTMLButtonElement;
     this.btnMusicEl = this.req('btn-music') as HTMLButtonElement;
     this.btnMuteEl = this.req('btn-mute') as HTMLButtonElement;
+    this.btnPvpEl = this.req('btn-pvp') as HTMLButtonElement;
+
+    this.hudColorDotEl = this.req('hud-color-dot');
+    this.hudHpFillEl = this.req('hud-hp-fill');
+    this.hudHpTextEl = this.req('hud-hp-text');
+    this.hudKoStatusEl = this.req('hud-ko-status');
+    this.damageFlashEl = this.req('pvp-damage-flash');
+
+    this.pvpRosterCardEl = this.req('pvp-roster-card');
+    this.pvpRoomBadgeEl = this.req('pvp-room-badge');
+    this.btnPvpCopyCodeEl = this.req('btn-pvp-copy-code') as HTMLButtonElement;
+    this.pvpPingBadgeEl = this.req('pvp-ping-badge');
+    this.pvpGoalLineEl = this.req('pvp-goal-line');
+    this.pvpRosterRowsEl = this.req('pvp-roster-rows');
+    this.btnPvpLeaveEl = this.req('btn-pvp-leave') as HTMLButtonElement;
+
+    this.pvpModalEl = this.req('pvp-modal');
+    this.pvpTabQuickEl = this.req('pvp-tab-quick') as HTMLButtonElement;
+    this.pvpTabLobbiesEl = this.req('pvp-tab-lobbies') as HTMLButtonElement;
+    this.pvpTabPrivateEl = this.req('pvp-tab-private') as HTMLButtonElement;
+    this.pvpPanelQuickEl = this.req('pvp-panel-quick');
+    this.pvpPanelLobbiesEl = this.req('pvp-panel-lobbies');
+    this.pvpPanelPrivateEl = this.req('pvp-panel-private');
+    this.pvpOnlineBadgeEl = this.req('pvp-online-badge');
+    this.btnClosePvpEl = this.req('btn-close-pvp') as HTMLButtonElement;
+    this.pvpHandleInputEl = this.req('pvp-handle-input') as HTMLInputElement;
+    this.btnPvpSaveHandleEl = this.req('btn-pvp-save-handle') as HTMLButtonElement;
+    this.btnPvpQuickStartEl = this.req('btn-pvp-quick-start') as HTMLButtonElement;
+    this.pvpQuickStatusTitleEl = this.req('pvp-quick-status-title');
+    this.pvpQuickStatusSubEl = this.req('pvp-quick-status-sub');
+    this.btnPvpQuickCloseEl = this.req('btn-pvp-quick-close') as HTMLButtonElement;
+    this.btnPvpQuickCancelEl = this.req('btn-pvp-quick-cancel') as HTMLButtonElement;
+    this.pvpLobbyStatusEl = this.req('pvp-lobby-status');
+    this.btnPvpRefreshLobbiesEl = this.req('btn-pvp-refresh-lobbies') as HTMLButtonElement;
+    this.pvpLobbyListEl = this.req('pvp-lobby-list');
+    this.pvpRoomNameInputEl = this.req('pvp-room-name-input') as HTMLInputElement;
+    this.pvpMaxPlayersSelectEl = this.req('pvp-max-players-select') as HTMLSelectElement;
+    this.pvpTargetKosSelectEl = this.req('pvp-target-kos-select') as HTMLSelectElement;
+    this.btnPvpCreateRoomEl = this.req('btn-pvp-create-room') as HTMLButtonElement;
+    this.btnPvpHostPrivateEl = this.req('btn-pvp-host-private') as HTMLButtonElement;
+    this.pvpPrivateCodeEl = this.req('pvp-private-code');
+    this.btnPvpShareLinkEl = this.req('btn-pvp-share-link') as HTMLButtonElement;
+    this.pvpJoinCodeInputEl = this.req('pvp-join-code-input') as HTMLInputElement;
+    this.btnPvpJoinCodeEl = this.req('btn-pvp-join-code') as HTMLButtonElement;
+    this.pvpPrivateStatusEl = this.req('pvp-private-status');
+
+    this.pvpVictoryCardEl = this.req('pvp-victory-card');
+    this.pvpVictoryKickerEl = this.req('pvp-victory-kicker');
+    this.pvpVictoryWinnerEl = this.req('pvp-victory-winner');
+    this.pvpVictoryBoardEl = this.req('pvp-victory-board');
+    this.btnPvpRematchEl = this.req('btn-pvp-rematch') as HTMLButtonElement;
+    this.btnPvpVictoryLeaveEl = this.req('btn-pvp-victory-leave') as HTMLButtonElement;
 
     this.radarCanvas = this.req('city-radar') as HTMLCanvasElement;
     this.radarCtx = this.radarCanvas.getContext('2d');
@@ -210,7 +375,51 @@ export class HudController {
       });
     }
 
-    this.handleInputEl.value = this.api.getHandle();
+    const nameplateLayer = this.req('pvp-nameplate-layer');
+    for (let i = 0; i < PVP_NAMEPLATE_POOL_SIZE; i++) {
+      const root = document.createElement('div');
+      root.className = 'pvp-nameplate';
+      root.style.opacity = '0';
+
+      const top = document.createElement('div');
+      top.className = 'pvp-np-top';
+      const dotEl = document.createElement('span');
+      dotEl.className = 'pvp-np-dot';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'pvp-np-name';
+      top.append(dotEl, nameEl);
+
+      const hpRow = document.createElement('div');
+      hpRow.className = 'pvp-np-hp-row';
+      const track = document.createElement('div');
+      track.className = 'pvp-np-hp-track';
+      const hpFillEl = document.createElement('div');
+      hpFillEl.className = 'pvp-np-hp-fill';
+      hpFillEl.style.width = '100%';
+      track.appendChild(hpFillEl);
+      const hpValEl = document.createElement('span');
+      hpValEl.className = 'pvp-np-hp-val';
+      hpValEl.textContent = '100';
+      hpRow.append(track, hpValEl);
+
+      root.append(top, hpRow);
+      nameplateLayer.appendChild(root);
+
+      this.nameplateSlots.push({
+        root,
+        dotEl,
+        nameEl,
+        hpFillEl,
+        hpValEl,
+        lastHandle: '',
+        lastSlot: -1,
+        lastHp: -1,
+      });
+    }
+
+    const initialHandle = this.api.getHandle();
+    this.handleInputEl.value = initialHandle;
+    this.pvpHandleInputEl.value = initialHandle;
     this.updateCareerDisplay(this.api.getCachedProfile());
     this.syncMuteButton(initialMuted);
     this.syncMusicButton(initialMusicMuted);
@@ -279,6 +488,499 @@ export class HudController {
       this.closeModal();
       callbacks.onSwitchToSandbox();
     });
+
+    // --- PvP Modal & Roster Bindings ---
+    bindBtn(this.btnPvpEl, () => {
+      if (this.pvpModalOpen) {
+        this.closePvpModal();
+      } else {
+        this.openPvpModal('quick');
+      }
+    });
+    bindBtn(this.btnClosePvpEl, () => this.closePvpModal());
+    bindBtn(this.pvpTabQuickEl, () => this.switchPvpTab('quick'));
+    bindBtn(this.pvpTabLobbiesEl, () => {
+      this.switchPvpTab('lobbies');
+      void this.refreshPvpLobbies();
+    });
+    bindBtn(this.pvpTabPrivateEl, () => this.switchPvpTab('private'));
+
+    bindBtn(this.btnPvpSaveHandleEl, () => {
+      this.syncHandleFromInput(this.pvpHandleInputEl.value);
+    });
+    this.pvpHandleInputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this.syncHandleFromInput(this.pvpHandleInputEl.value);
+      }
+    });
+
+    bindBtn(this.btnPvpQuickStartEl, () => {
+      this.syncHandleFromInput(this.pvpHandleInputEl.value);
+      this.quickSearchGen += 1;
+      const myGen = this.quickSearchGen;
+      this.quickSearchCancelled = false;
+      this.btnPvpQuickStartEl.disabled = true;
+      this.btnPvpQuickCancelEl.classList.remove('hidden');
+      this.btnPvpQuickCloseEl.classList.remove('hidden');
+
+      void this.callbacks
+        .onPvpQuickMatch(
+          (title, sub) => {
+            if (myGen !== this.quickSearchGen) return;
+            this.pvpQuickStatusTitleEl.textContent = title;
+            this.pvpQuickStatusSubEl.textContent = sub;
+          },
+          () => this.quickSearchCancelled || myGen !== this.quickSearchGen
+        )
+        .finally(() => {
+          if (myGen === this.quickSearchGen) {
+            this.btnPvpQuickStartEl.disabled = false;
+          }
+        });
+    });
+
+    bindBtn(this.btnPvpQuickCloseEl, () => {
+      this.closePvpModal();
+    });
+
+    bindBtn(this.btnPvpQuickCancelEl, () => {
+      this.quickSearchCancelled = true;
+      this.quickSearchGen += 1;
+      this.btnPvpQuickStartEl.disabled = false;
+      this.btnPvpQuickCancelEl.classList.add('hidden');
+      this.btnPvpQuickCloseEl.classList.add('hidden');
+      this.pvpQuickStatusTitleEl.textContent = 'SEARCH STOPPED';
+      this.pvpQuickStatusSubEl.textContent = 'Ready whenever you want to enter a 2–4P brawl.';
+      void this.callbacks.onPvpLeave();
+    });
+
+    bindBtn(this.btnPvpRefreshLobbiesEl, () => {
+      void this.refreshPvpLobbies();
+    });
+
+    bindBtn(this.btnPvpCreateRoomEl, () => {
+      this.syncHandleFromInput(this.pvpHandleInputEl.value);
+      const roomName = this.pvpRoomNameInputEl.value.trim();
+      const maxPlayers = Math.max(2, Math.min(4, Number(this.pvpMaxPlayersSelectEl.value) || 4));
+      const targetKos = Number(this.pvpTargetKosSelectEl.value) || 5;
+      this.btnPvpCreateRoomEl.disabled = true;
+      this.pvpLobbyStatusEl.textContent = 'CREATING PUBLIC ARENA...';
+      void this.callbacks
+        .onPvpCreatePublicRoom(roomName, maxPlayers, targetKos)
+        .then((code) => {
+          this.currentRoomCode = code;
+          this.pvpPrivateCodeEl.textContent = code;
+          this.pvpLobbyStatusEl.textContent = `HOSTING ROOM ${code}`;
+          this.closePvpModal();
+          this.showStyleCallout(`HOSTING ${code} — SHARE CODE OR WAIT!`);
+        })
+        .catch(() => {
+          this.pvpLobbyStatusEl.textContent = 'COULD NOT CREATE ROOM (RETRY)';
+        })
+        .finally(() => {
+          this.btnPvpCreateRoomEl.disabled = false;
+        });
+    });
+
+    bindBtn(this.btnPvpHostPrivateEl, () => {
+      this.syncHandleFromInput(this.pvpHandleInputEl.value);
+      this.btnPvpHostPrivateEl.disabled = true;
+      this.pvpPrivateStatusEl.textContent = 'Creating private P2P room...';
+      void this.callbacks
+        .onPvpCreatePrivateRoom()
+        .then((code) => {
+          this.currentRoomCode = code;
+          this.pvpPrivateCodeEl.textContent = code;
+          this.pvpPrivateStatusEl.textContent = `Room ${code} is live! Share the code or invite link below.`;
+          this.showStyleCallout(`PRIVATE ROOM ${code} READY!`);
+        })
+        .catch(() => {
+          this.pvpPrivateStatusEl.textContent = 'Could not create private room. Check connection.';
+        })
+        .finally(() => {
+          this.btnPvpHostPrivateEl.disabled = false;
+        });
+    });
+
+    bindBtn(this.btnPvpShareLinkEl, () => {
+      void this.shareRoomInvite();
+    });
+
+    bindBtn(this.btnPvpJoinCodeEl, () => {
+      void this.joinRoomFromInput();
+    });
+    this.pvpJoinCodeInputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void this.joinRoomFromInput();
+      }
+    });
+
+    bindBtn(this.btnPvpCopyCodeEl, () => {
+      void this.copyText(this.currentRoomCode, 'ROOM CODE COPIED!');
+    });
+
+    bindBtn(this.btnPvpLeaveEl, () => {
+      this.quickSearchCancelled = true;
+      this.quickSearchGen += 1;
+      void this.callbacks.onPvpLeave();
+    });
+
+    bindBtn(this.btnPvpRematchEl, () => {
+      if (this.callbacks.isPvpHost()) {
+        this.callbacks.onPvpRematch();
+      }
+    });
+
+    bindBtn(this.btnPvpVictoryLeaveEl, () => {
+      this.hidePvpVictory();
+      void this.callbacks.onPvpLeave();
+    });
+
+    // Prevent clicks/taps inside roster card or modals from starting canvas camera drag
+    this.pvpRosterCardEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.pvpModalEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.pvpVictoryCardEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+  }
+
+  private notifyModalState(): void {
+    this.callbacks.onModalVisibilityChange(
+      this.modalOpen || this.pvpModalOpen || this.pvpVictoryOpen
+    );
+  }
+
+  private syncHandleFromInput(rawValue: string): string {
+    const nextHandle = this.api.setHandle(rawValue);
+    this.handleInputEl.value = nextHandle;
+    this.pvpHandleInputEl.value = nextHandle;
+    this.callbacks.onHandleChanged(nextHandle);
+    return nextHandle;
+  }
+
+  private async copyText(text: string, toast: string): Promise<void> {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      this.showStyleCallout(toast);
+    } catch {
+      this.showStyleCallout(text);
+    }
+  }
+
+  private async shareRoomInvite(): Promise<void> {
+    const code = this.currentRoomCode || this.pvpPrivateCodeEl.textContent?.trim() || '';
+    if (!code || code === '-----') {
+      this.pvpPrivateStatusEl.textContent = 'Create a private room first to generate an invite link.';
+      return;
+    }
+    const url = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(code)}`;
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: 'DESTRUCTINATE PvP',
+          text: `Join my 2–4 player Destructinate superhero brawl (Room ${code})!`,
+          url,
+        });
+        return;
+      } catch {
+        // Fallback to clipboard
+      }
+    }
+    await this.copyText(url, `INVITE LINK COPIED (${code})`);
+  }
+
+  private async joinRoomFromInput(): Promise<void> {
+    const code = this.pvpJoinCodeInputEl.value.trim();
+    if (code.length < 3) {
+      this.pvpPrivateStatusEl.textContent = 'Enter a valid room code (at least 3 letters/digits).';
+      return;
+    }
+    this.syncHandleFromInput(this.pvpHandleInputEl.value);
+    this.btnPvpJoinCodeEl.disabled = true;
+    this.pvpPrivateStatusEl.textContent = `Connecting to ${code.toUpperCase()}...`;
+    try {
+      const ok = await this.callbacks.onPvpJoinCode(code);
+      if (ok) {
+        this.pvpPrivateStatusEl.textContent = `Connected! Entering room ${code.toUpperCase()}...`;
+      } else {
+        this.pvpPrivateStatusEl.textContent = 'Could not reach that room. Verify the code and host status.';
+      }
+    } finally {
+      this.btnPvpJoinCodeEl.disabled = false;
+    }
+  }
+
+  private switchPvpTab(tab: 'quick' | 'lobbies' | 'private'): void {
+    const isQuick = tab === 'quick';
+    const isLobbies = tab === 'lobbies';
+    const isPrivate = tab === 'private';
+
+    this.pvpTabQuickEl.classList.toggle('active', isQuick);
+    this.pvpTabLobbiesEl.classList.toggle('active', isLobbies);
+    this.pvpTabPrivateEl.classList.toggle('active', isPrivate);
+    this.pvpPanelQuickEl.classList.toggle('active', isQuick);
+    this.pvpPanelLobbiesEl.classList.toggle('active', isLobbies);
+    this.pvpPanelPrivateEl.classList.toggle('active', isPrivate);
+  }
+
+  openPvpModal(tab: 'quick' | 'lobbies' | 'private' = 'quick'): void {
+    if (this.modalOpen) {
+      this.modalOpen = false;
+      this.modalEl.classList.remove('visible');
+    }
+    this.pvpModalOpen = true;
+    this.pvpModalEl.classList.add('visible');
+    this.pvpHandleInputEl.value = this.api.getHandle();
+    this.switchPvpTab(tab);
+    this.notifyModalState();
+    void this.refreshPvpLobbies();
+    if (!this.lobbyUnsubscribe) {
+      this.lobbyUnsubscribe = this.callbacks.onPvpSubscribeLobbies((rooms) => {
+        if (this.pvpModalOpen) {
+          this.renderPvpLobbyList(rooms);
+        }
+      });
+    }
+  }
+
+  closePvpModal(): void {
+    this.pvpModalOpen = false;
+    this.pvpModalEl.classList.remove('visible');
+    if (this.lobbyUnsubscribe) {
+      this.lobbyUnsubscribe();
+      this.lobbyUnsubscribe = null;
+    }
+    this.notifyModalState();
+  }
+
+  private async refreshPvpLobbies(): Promise<void> {
+    this.pvpLobbyStatusEl.textContent = 'SCANNING ARENAS...';
+    const snap = await this.callbacks.onPvpFetchLobbies();
+    this.updatePvpPresence(snap);
+  }
+
+  private renderPvpLobbyList(rooms: readonly PvpLobbyRoom[]): void {
+    this.pvpLobbyListEl.replaceChildren();
+    if (rooms.length === 0) {
+      this.pvpLobbyStatusEl.textContent = 'NO OPEN ARENAS YET';
+      const empty = document.createElement('div');
+      empty.className = 'lb-empty';
+      empty.textContent = 'No public rooms active right now. Host one below or hit Quick Match!';
+      this.pvpLobbyListEl.appendChild(empty);
+      return;
+    }
+
+    this.pvpLobbyStatusEl.textContent = `${rooms.length} ACTIVE ${rooms.length === 1 ? 'ARENA' : 'ARENAS'}`;
+    for (let i = 0; i < rooms.length; i++) {
+      const r = rooms[i];
+      const row = document.createElement('div');
+      row.className = 'pvp-lobby-row';
+
+      const info = document.createElement('div');
+      info.className = 'lb-hero';
+      const name = document.createElement('div');
+      name.className = 'lb-name';
+      name.textContent = r.roomName;
+      const meta = document.createElement('div');
+      meta.className = 'lb-meta';
+      meta.textContent = `${r.hostName} · ${r.playerCount}/${r.maxPlayers} HEROES · FIRST TO ${r.targetKos} KOs`;
+      info.append(name, meta);
+
+      const joinBtn = document.createElement('button');
+      joinBtn.type = 'button';
+      joinBtn.className = 'pvp-lobby-join-btn';
+      const isFull = r.status === 'full' || r.playerCount >= r.maxPlayers;
+      joinBtn.disabled = isFull;
+      joinBtn.textContent = isFull ? 'FULL' : 'JOIN';
+      joinBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      joinBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.syncHandleFromInput(this.pvpHandleInputEl.value);
+        joinBtn.disabled = true;
+        joinBtn.textContent = '...';
+        void this.callbacks.onPvpJoinCode(r.roomId).then((ok) => {
+          if (!ok) {
+            joinBtn.disabled = false;
+            joinBtn.textContent = 'RETRY';
+          }
+        });
+      });
+
+      row.append(info, joinBtn);
+      this.pvpLobbyListEl.appendChild(row);
+    }
+  }
+
+  updatePvpPresence(snapshot: PvpLobbySnapshot): void {
+    this.pvpOnlineBadgeEl.textContent = `${Math.max(1, snapshot.onlineCount)} ONLINE`;
+    if (this.pvpModalOpen) {
+      this.renderPvpLobbyList(snapshot.rooms);
+    }
+  }
+
+  updatePvpStatus(
+    status: 'searching' | 'hosting' | 'connected' | 'disconnected',
+    detail?: string
+  ): void {
+    const active = status === 'hosting' || status === 'connected';
+    this.btnPvpEl.classList.toggle('in-match', active);
+
+    if (status === 'disconnected') {
+      this.btnPvpEl.textContent = 'PVP 2-4P';
+      this.currentRoomCode = '';
+      this.pvpPrivateCodeEl.textContent = '-----';
+      this.pvpRosterCardEl.classList.remove('visible');
+      this.hidePvpVictory();
+      this.btnPvpQuickStartEl.disabled = false;
+      this.btnPvpQuickCancelEl.classList.add('hidden');
+      this.btnPvpQuickCloseEl.classList.add('hidden');
+      this.pvpQuickStatusTitleEl.textContent = detail || 'LEFT PVP ARENA';
+      this.pvpQuickStatusSubEl.textContent = 'Tap Find / Host to jump back into a 2–4P battle.';
+    } else if (status === 'searching') {
+      this.btnPvpEl.textContent = 'PVP...';
+      this.btnPvpQuickCancelEl.classList.remove('hidden');
+    } else if (status === 'hosting') {
+      this.btnPvpEl.textContent = 'PVP LIVE';
+      this.btnPvpQuickCloseEl.classList.remove('hidden');
+      this.btnPvpQuickCancelEl.classList.remove('hidden');
+      if (detail) {
+        this.pvpQuickStatusTitleEl.textContent = detail;
+      }
+    } else if (status === 'connected') {
+      this.btnPvpEl.textContent = 'PVP LIVE';
+      this.btnPvpQuickCancelEl.classList.add('hidden');
+      this.btnPvpQuickCloseEl.classList.add('hidden');
+      this.btnPvpQuickStartEl.disabled = false;
+      if (detail) {
+        this.pvpQuickStatusTitleEl.textContent = detail;
+      }
+    }
+  }
+
+  updatePvpRoster(
+    roster: readonly PvpRosterPlayer[],
+    roomCode: string,
+    targetKos: number,
+    maxPlayers: number,
+    localPeerId: string,
+    pingMs: number
+  ): void {
+    this.currentRoomCode = roomCode;
+    if (roomCode) {
+      this.pvpPrivateCodeEl.textContent = roomCode;
+      this.pvpRoomBadgeEl.textContent = `ROOM ${roomCode}`;
+    }
+    this.pvpGoalLineEl.textContent = `FIRST TO ${targetKos} KOs · ${roster.length}/${maxPlayers} HEROES`;
+    this.pvpPingBadgeEl.textContent = pingMs > 0 ? `${pingMs}ms` : 'HOST';
+    this.pvpRosterCardEl.classList.toggle('visible', this.callbacks.isPvpInMatch());
+
+    this.pvpRosterRowsEl.replaceChildren();
+    const sorted = [...roster].sort((a, b) => b.kos - a.kos || a.colorSlot - b.colorSlot);
+    for (let i = 0; i < sorted.length; i++) {
+      const entry = sorted[i];
+      const pal = getHeroPalette(entry.colorSlot);
+      const row = document.createElement('div');
+      row.className = entry.peerId === localPeerId ? 'pvp-roster-row is-me' : 'pvp-roster-row';
+
+      const dot = document.createElement('span');
+      dot.className = 'pvp-r-dot';
+      dot.style.background = pal.cssColor;
+
+      const mid = document.createElement('div');
+      mid.className = 'pvp-r-mid';
+      const name = document.createElement('div');
+      name.className = 'pvp-r-name';
+      name.textContent = entry.peerId === localPeerId ? `${entry.handle} (YOU)` : entry.handle;
+      const track = document.createElement('div');
+      track.className = 'pvp-r-hp-track';
+      const fill = document.createElement('div');
+      fill.className = 'pvp-r-hp-fill';
+      fill.style.background = pal.cssColor;
+      fill.style.width = `${Math.max(0, Math.min(100, Math.round((entry.hp / Math.max(1, entry.maxHp)) * 100)))}%`;
+      track.appendChild(fill);
+      mid.append(name, track);
+
+      const ko = document.createElement('div');
+      ko.className = 'pvp-r-ko';
+      ko.textContent = `${entry.kos} KO`;
+
+      row.append(dot, mid, ko);
+      this.pvpRosterRowsEl.appendChild(row);
+    }
+  }
+
+  updatePvpPing(pingMs: number): void {
+    this.pvpPingBadgeEl.textContent = pingMs > 0 ? `${pingMs}ms` : 'P2P';
+  }
+
+  showPvpVictory(
+    winnerName: string,
+    winnerSlot: number,
+    roster: readonly PvpRosterPlayer[],
+    isHost: boolean
+  ): void {
+    this.pvpVictoryOpen = true;
+    const pal = getHeroPalette(winnerSlot);
+    this.pvpVictoryKickerEl.textContent = 'PVP ARENA CHAMPION';
+    this.pvpVictoryWinnerEl.textContent = `${winnerName} WINS!`;
+    this.pvpVictoryWinnerEl.style.color = pal.cssColor;
+
+    this.pvpVictoryBoardEl.replaceChildren();
+    const sorted = [...roster].sort((a, b) => b.kos - a.kos || a.deaths - b.deaths);
+    for (let i = 0; i < sorted.length; i++) {
+      const entry = sorted[i];
+      const epal = getHeroPalette(entry.colorSlot);
+      const row = document.createElement('div');
+      row.className = i === 0 ? 'pvp-v-row is-winner' : 'pvp-v-row';
+
+      const rank = document.createElement('span');
+      rank.textContent = `#${i + 1}`;
+      const dot = document.createElement('span');
+      dot.className = 'pvp-r-dot';
+      dot.style.background = epal.cssColor;
+      const name = document.createElement('span');
+      name.textContent = entry.handle;
+      const stats = document.createElement('span');
+      stats.textContent = `${entry.kos} KO · ${entry.deaths} D`;
+      stats.style.color = '#fde047';
+
+      row.append(rank, dot, name, stats);
+      this.pvpVictoryBoardEl.appendChild(row);
+    }
+
+    this.btnPvpRematchEl.disabled = !isHost;
+    this.btnPvpRematchEl.textContent = isHost
+      ? 'REMATCH IN NEW CITY'
+      : 'WAITING FOR HOST REMATCH...';
+    this.pvpVictoryCardEl.classList.add('visible');
+    this.notifyModalState();
+  }
+
+  hidePvpVictory(): void {
+    if (!this.pvpVictoryOpen) return;
+    this.pvpVictoryOpen = false;
+    this.pvpVictoryCardEl.classList.remove('visible');
+    this.notifyModalState();
+  }
+
+  showPublicToast(text: string): void {
+    this.showStyleCallout(text);
+  }
+
+  triggerDamageFlash(): void {
+    this.damageFlashTimer = 0.32;
+    this.damageFlashEl.classList.add('active');
+  }
+
+  spawnCombatPopup(
+    text: string,
+    wx: number,
+    wy: number,
+    wz: number,
+    variant: 'damage' | 'gold' | 'cyan' | 'collapse' = 'damage'
+  ): void {
+    this.spawnPopup(text, wx, wy, wz, variant);
   }
 
   private req(id: string): HTMLElement {
@@ -306,7 +1008,9 @@ export class HudController {
 
   async refreshCareerProfile(): Promise<void> {
     const { profile } = await this.api.loadProfile();
-    this.handleInputEl.value = profile.handle || this.api.getHandle();
+    const resolved = profile.handle || this.api.getHandle();
+    this.handleInputEl.value = resolved;
+    this.pvpHandleInputEl.value = resolved;
     this.updateCareerDisplay(profile);
   }
 
@@ -325,9 +1029,12 @@ export class HudController {
   }
 
   private openModal(tab: 'summary' | 'leaderboard', sim: Simulation): void {
+    if (this.pvpModalOpen) {
+      this.closePvpModal();
+    }
     this.modalOpen = true;
     this.modalEl.classList.add('visible');
-    this.callbacks.onModalVisibilityChange(true);
+    this.notifyModalState();
     this.populateSummaryStats(sim);
     this.switchTab(tab);
     if (tab === 'leaderboard') {
@@ -338,7 +1045,7 @@ export class HudController {
   private closeModal(): void {
     this.modalOpen = false;
     this.modalEl.classList.remove('visible');
-    this.callbacks.onModalVisibilityChange(false);
+    this.notifyModalState();
   }
 
   private populateSummaryStats(sim: Simulation): void {
@@ -365,8 +1072,7 @@ export class HudController {
   }
 
   private async saveCallsign(): Promise<void> {
-    const nextHandle = this.api.setHandle(this.handleInputEl.value);
-    this.handleInputEl.value = nextHandle;
+    const nextHandle = this.syncHandleFromInput(this.handleInputEl.value);
     const sim = this.callbacks.getLatestSim();
     if (this.currentRunSubmitted || sim.state.runFinished) {
       await this.submitRun(sim);
@@ -495,19 +1201,28 @@ export class HudController {
     this.lastRunFinished = false;
     this.lastIntegrityPct = -1;
     this.lastIntegrityVisible = false;
+    this.lastHpRounded = -1;
+    this.lastColorSlot = -1;
+    this.lastShielded = false;
+    this.lastKoText = '';
     this.currentRunSubmitted = false;
     this.summaryRankPillEl.textContent = 'READY TO SMASH';
     this.summaryRankPillEl.classList.remove('is-best');
     this.closeModal();
     this.styleCalloutEl.classList.remove('visible');
     this.integrityBoxEl.classList.remove('visible');
+    this.damageFlashEl.classList.remove('active');
     this.styleCalloutTimer = 0;
+    this.damageFlashTimer = 0;
     this.xpPopupCooldown = 0;
     this.pendingPopupXp = 0;
     this.pendingPopupLabel = '';
     for (let i = 0; i < this.popupSlots.length; i++) {
       this.popupSlots[i].active = false;
       this.popupSlots[i].el.style.opacity = '0';
+    }
+    for (let i = 0; i < this.nameplateSlots.length; i++) {
+      this.nameplateSlots[i].root.style.opacity = '0';
     }
   }
 
@@ -516,7 +1231,7 @@ export class HudController {
     wx: number,
     wy: number,
     wz: number,
-    variant: 'normal' | 'gold' | 'cyan' | 'collapse'
+    variant: PopupVariant
   ): void {
     const slot = this.popupSlots[this.popupCursor];
     this.popupCursor = (this.popupCursor + 1) % XP_POPUP_POOL_SIZE;
@@ -589,6 +1304,21 @@ export class HudController {
       ctx.fill();
     }
 
+    // Rival PvP Superhero dots
+    for (let i = 0; i < sim.remotePlayers.length; i++) {
+      const rp = sim.remotePlayers[i];
+      if (rp.hp <= 0 || rp.koRespawnTimer > 0) continue;
+      const rx = half + rp.pos[0] * scale;
+      const rz = half + rp.pos[2] * scale;
+      ctx.fillStyle = getHeroPalette(rp.colorSlot).cssColor;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(rx, rz, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
     // Hero dot & camera view direction
     const p = sim.state.player;
     const hx = half + p.pos[0] * scale;
@@ -602,7 +1332,7 @@ export class HudController {
     ctx.closePath();
     ctx.fill();
 
-    ctx.fillStyle = '#ff4b3e';
+    ctx.fillStyle = getHeroPalette(p.colorSlot).cssColor;
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
@@ -743,6 +1473,107 @@ export class HudController {
       const alpha = t > 0.65 ? Math.max(0, (1 - t) / 0.35) : 1.0;
       slot.el.style.transform = `translate3d(${this.projScratch.x.toFixed(1)}px, ${this.projScratch.y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${scale.toFixed(2)})`;
       slot.el.style.opacity = `${alpha.toFixed(2)}`;
+    }
+
+    // Pre-allocated 3D Look-At Player Nameplates (zero allocations)
+    for (let i = 0; i < PVP_NAMEPLATE_POOL_SIZE; i++) {
+      const slot = this.nameplateSlots[i];
+      if (i >= sim.remotePlayers.length) {
+        slot.root.style.opacity = '0';
+        continue;
+      }
+      const rp = sim.remotePlayers[i];
+      if (rp.hp <= 0 || rp.koRespawnTimer > 0) {
+        slot.root.style.opacity = '0';
+        continue;
+      }
+
+      renderer.projectWorldWithLookFactor(
+        rp.pos[0],
+        rp.pos[1] + 2.65,
+        rp.pos[2],
+        vw,
+        vh,
+        this.lookProjScratch
+      );
+      if (!this.lookProjScratch.visible || this.lookProjScratch.distance > 185) {
+        slot.root.style.opacity = '0';
+        continue;
+      }
+
+      const dot = this.lookProjScratch.lookDot;
+      const dist = this.lookProjScratch.distance;
+      let lookAlpha = 0;
+      if (dot >= 0.8 || (dist < 14 && dot >= 0.48)) {
+        lookAlpha = 1.0;
+      } else if (dot > 0.64) {
+        lookAlpha = (dot - 0.64) / 0.16;
+      } else if (dist < 14 && dot > 0.34) {
+        lookAlpha = (dot - 0.34) / 0.14;
+      }
+
+      if (lookAlpha < 0.03) {
+        slot.root.style.opacity = '0';
+        continue;
+      }
+
+      if (rp.colorSlot !== slot.lastSlot) {
+        slot.lastSlot = rp.colorSlot;
+        const pal = getHeroPalette(rp.colorSlot);
+        slot.dotEl.style.background = pal.cssColor;
+        slot.dotEl.style.color = pal.cssColor;
+        slot.hpFillEl.style.background = pal.cssColor;
+        slot.root.style.borderColor = pal.cssColor;
+      }
+      if (rp.handle !== slot.lastHandle) {
+        slot.lastHandle = rp.handle;
+        slot.nameEl.textContent = rp.handle;
+      }
+      const hpRounded = Math.max(0, Math.round(rp.hp));
+      if (hpRounded !== slot.lastHp) {
+        slot.lastHp = hpRounded;
+        const pct = Math.max(0, Math.min(100, Math.round((rp.hp / Math.max(1, rp.maxHp)) * 100)));
+        slot.hpFillEl.style.width = `${pct}%`;
+        slot.hpValEl.textContent = `${hpRounded}`;
+      }
+
+      slot.root.style.transform = `translate3d(${this.lookProjScratch.x.toFixed(1)}px, ${this.lookProjScratch.y.toFixed(1)}px, 0) translate(-50%, -100%)`;
+      slot.root.style.opacity = `${lookAlpha.toFixed(2)}`;
+    }
+
+    // Damage vignette decay
+    if (this.damageFlashTimer > 0) {
+      this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
+      if (this.damageFlashTimer === 0) {
+        this.damageFlashEl.classList.remove('active');
+      }
+    }
+
+    // Local Hero HP Bar & Spawn Shield / KO Countdown
+    if (p.colorSlot !== this.lastColorSlot) {
+      this.lastColorSlot = p.colorSlot;
+      this.hudColorDotEl.style.background = getHeroPalette(p.colorSlot).cssColor;
+    }
+    const hpRounded = Math.max(0, Math.round(p.hp));
+    const shielded = p.invulnTimer > 0;
+    if (hpRounded !== this.lastHpRounded || shielded !== this.lastShielded) {
+      this.lastHpRounded = hpRounded;
+      this.lastShielded = shielded;
+      const hpPct = Math.max(0, Math.min(100, Math.round((p.hp / Math.max(1, p.maxHp)) * 100)));
+      this.hudHpFillEl.style.width = `${hpPct}%`;
+      this.hudHpFillEl.classList.toggle('is-shield', shielded);
+      this.hudHpFillEl.classList.toggle('is-mid', !shielded && hpPct <= 60 && hpPct > 30);
+      this.hudHpFillEl.classList.toggle('is-low', !shielded && hpPct <= 30);
+      this.hudHpTextEl.textContent = shielded ? `${hpRounded} SHLD` : `${hpRounded} HP`;
+    }
+    const koText =
+      p.koRespawnTimer > 0 ? `KO · RESPAWNING ${p.koRespawnTimer.toFixed(1)}s` : '';
+    if (koText !== this.lastKoText) {
+      this.lastKoText = koText;
+      this.hudKoStatusEl.classList.toggle('visible', koText.length > 0);
+      if (koText.length > 0) {
+        this.hudKoStatusEl.textContent = koText;
+      }
     }
 
     // Score / Level / XP bar

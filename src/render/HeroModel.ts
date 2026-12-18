@@ -1,12 +1,35 @@
 import * as THREE from 'three';
-import type { PlayerSimState } from '../sim/types';
+import { getHeroPalette } from '../shared/heroPalettes';
+import type { Vec3Tuple } from '../sim/types';
 import { TMP_COLOR, TMP_MAT4, TMP_QUAT, TMP_VEC3_B, TMP_VEC3_C } from './scratch';
+
+export interface HeroPoseInput {
+  yaw: number;
+  grounded: boolean;
+  onWall: boolean;
+  vel: Vec3Tuple;
+  jumpCharge: number;
+  jumpsUsed: number;
+  isSlamming: boolean;
+  dashTimer: number;
+  overdriveTimer: number;
+  overdrive?: number;
+  punchComboStep: number;
+  punchAnimTimer: number;
+  invulnTimer: number;
+}
+
+const ROLE_SUIT = 0;
+const ROLE_DARK = 1;
+const ROLE_TRIM = 2;
+const ROLE_NEUTRAL = 3;
 
 interface ColoredHeroPart {
   geom: THREE.BufferGeometry;
   r: number;
   g: number;
   b: number;
+  role: number;
 }
 
 function heroPart(
@@ -20,7 +43,8 @@ function heroPart(
   rz = 0,
   sx = 1,
   sy = 1,
-  sz = 1
+  sz = 1,
+  role = ROLE_NEUTRAL
 ): ColoredHeroPart {
   if (sx !== 1 || sy !== 1 || sz !== 1) {
     geom.scale(sx, sy, sz);
@@ -34,10 +58,13 @@ function heroPart(
     geom.translate(tx, ty, tz);
   }
   const c = new THREE.Color(hex);
-  return { geom, r: c.r, g: c.g, b: c.b };
+  return { geom, r: c.r, g: c.g, b: c.b, role };
 }
 
-function mergeHeroParts(parts: ColoredHeroPart[]): THREE.BufferGeometry {
+function mergeHeroParts(parts: ColoredHeroPart[]): {
+  geom: THREE.BufferGeometry;
+  roles: Uint8Array;
+} {
   const nonIndexed: THREE.BufferGeometry[] = [];
   let totalVerts = 0;
 
@@ -55,6 +82,7 @@ function mergeHeroParts(parts: ColoredHeroPart[]): THREE.BufferGeometry {
   const positions = new Float32Array(totalVerts * 3);
   const normals = new Float32Array(totalVerts * 3);
   const colors = new Float32Array(totalVerts * 3);
+  const roles = new Uint8Array(totalVerts);
 
   let offset = 0;
   for (let i = 0; i < nonIndexed.length; i++) {
@@ -62,7 +90,7 @@ function mergeHeroParts(parts: ColoredHeroPart[]): THREE.BufferGeometry {
     const pos = g.getAttribute('position') as THREE.BufferAttribute;
     const norm = g.getAttribute('normal') as THREE.BufferAttribute;
     const count = pos.count;
-    const { r, g: cg, b } = parts[i];
+    const { r, g: cg, b, role } = parts[i];
 
     for (let v = 0; v < count; v++) {
       const idx = (offset + v) * 3;
@@ -77,6 +105,7 @@ function mergeHeroParts(parts: ColoredHeroPart[]): THREE.BufferGeometry {
       colors[idx] = r;
       colors[idx + 1] = cg;
       colors[idx + 2] = b;
+      roles[offset + v] = role;
     }
 
     offset += count;
@@ -88,7 +117,7 @@ function mergeHeroParts(parts: ColoredHeroPart[]): THREE.BufferGeometry {
   merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   merged.computeBoundingSphere();
-  return merged;
+  return { geom: merged, roles };
 }
 
 const CAPE_SEG_X = 6;
@@ -122,13 +151,18 @@ export class HeroModel {
   private readonly capeBaseY: Float32Array;
 
   // Emissive visor + chest core (1 draw call) & pooled limb plasma glows (1 draw call)
+  private readonly capeMat: THREE.MeshStandardMaterial;
   private readonly coreGlowMat: THREE.MeshBasicMaterial;
   private readonly limbGlowMesh: THREE.InstancedMesh;
   private readonly limbGlowMat: THREE.MeshBasicMaterial;
 
-  // Overdrive shell (1 draw call only when active)
+  // Overdrive / spawn shield shell (1 draw call only when active)
   private readonly auraMesh: THREE.Mesh;
   private readonly auraMat: THREE.MeshBasicMaterial;
+
+  private readonly recolorTargets: { geom: THREE.BufferGeometry; roles: Uint8Array }[] = [];
+  private currentColorSlot = 0;
+  private baseCoreHex = 0x38f9ff;
 
   private stridePhase = 0;
   private auraClock = 0;
@@ -140,7 +174,7 @@ export class HeroModel {
   private readonly disposableGeoms: THREE.BufferGeometry[] = [];
   private readonly disposableMats: THREE.Material[] = [];
 
-  constructor() {
+  constructor(initialColorSlot = 0) {
     this.root.add(this.visual);
     this.visual.add(this.torsoGroup, this.leftLegPivot, this.rightLegPivot);
 
@@ -151,7 +185,7 @@ export class HeroModel {
       roughness: 0.28,
       metalness: 0.24,
     });
-    const capeMat = new THREE.MeshStandardMaterial({
+    this.capeMat = new THREE.MeshStandardMaterial({
       color: 0xffb703,
       emissive: 0x451a03,
       emissiveIntensity: 0.22,
@@ -170,39 +204,39 @@ export class HeroModel {
       depthWrite: false,
     });
 
-    this.disposableMats.push(bodyMat, capeMat, this.coreGlowMat, this.limbGlowMat);
+    this.disposableMats.push(bodyMat, this.capeMat, this.coreGlowMat, this.limbGlowMat);
 
     // =========================================================================
     // 1. MERGED TORSO + SCULPTED HELMET (1 Mesh + 1 Glowing Visor/Core Mesh)
     // =========================================================================
     this.torsoGroup.position.set(0, 0.94, 0);
 
-    const torsoGeom = mergeHeroParts([
+    const torsoMerged = mergeHeroParts([
       // Pelvis & Metallic Gold Belt + Diamond Buckle
-      heroPart(new THREE.CylinderGeometry(0.3, 0.22, 0.24, 14), DARK_HEX, 0, 0.06, 0, 0, 0, 0, 1.05, 1, 0.74),
-      heroPart(new THREE.CylinderGeometry(0.315, 0.31, 0.09, 16), GOLD_HEX, 0, 0.19, 0, 0, 0, 0, 1.06, 1, 0.76),
-      heroPart(new THREE.OctahedronGeometry(0.085, 0), GOLD_HEX, 0, 0.19, 0.24, 0, 0, 0, 1.1, 0.85, 0.45),
+      heroPart(new THREE.CylinderGeometry(0.3, 0.22, 0.24, 14), DARK_HEX, 0, 0.06, 0, 0, 0, 0, 1.05, 1, 0.74, ROLE_DARK),
+      heroPart(new THREE.CylinderGeometry(0.315, 0.31, 0.09, 16), GOLD_HEX, 0, 0.19, 0, 0, 0, 0, 1.06, 1, 0.76, ROLE_TRIM),
+      heroPart(new THREE.OctahedronGeometry(0.085, 0), GOLD_HEX, 0, 0.19, 0.24, 0, 0, 0, 1.1, 0.85, 0.45, ROLE_TRIM),
       // Tapered Abs & Heroic V-Tapered Chest + Neck Collar
-      heroPart(new THREE.CylinderGeometry(0.35, 0.3, 0.26, 14), DARK_HEX, 0, 0.32, 0, 0, 0, 0, 1.04, 1, 0.74),
-      heroPart(new THREE.CylinderGeometry(0.45, 0.34, 0.42, 16), SUIT_HEX, 0, 0.58, 0.01, 0, 0, 0, 1.1, 1, 0.76),
-      heroPart(new THREE.CylinderGeometry(0.16, 0.23, 0.14, 14), DARK_HEX, 0, 0.82, 0),
+      heroPart(new THREE.CylinderGeometry(0.35, 0.3, 0.26, 14), DARK_HEX, 0, 0.32, 0, 0, 0, 0, 1.04, 1, 0.74, ROLE_DARK),
+      heroPart(new THREE.CylinderGeometry(0.45, 0.34, 0.42, 16), SUIT_HEX, 0, 0.58, 0.01, 0, 0, 0, 1.1, 1, 0.76, ROLE_SUIT),
+      heroPart(new THREE.CylinderGeometry(0.16, 0.23, 0.14, 14), DARK_HEX, 0, 0.82, 0, 0, 0, 0, 1, 1, 1, ROLE_DARK),
       // Sculpted Shoulder Pauldrons, Golden Cape Clasps & Arc-Core Bezel
-      heroPart(new THREE.SphereGeometry(0.185, 14, 10), SUIT_HEX, -0.46, 0.72, 0, 0, 0, 0.22, 1.12, 0.82, 0.95),
-      heroPart(new THREE.SphereGeometry(0.185, 14, 10), SUIT_HEX, 0.46, 0.72, 0, 0, 0, -0.22, 1.12, 0.82, 0.95),
-      heroPart(new THREE.OctahedronGeometry(0.075, 0), GOLD_HEX, -0.24, 0.75, 0.18, 0, 0, 0, 1, 1, 0.5),
-      heroPart(new THREE.OctahedronGeometry(0.075, 0), GOLD_HEX, 0.24, 0.75, 0.18, 0, 0, 0, 1, 1, 0.5),
-      heroPart(new THREE.TorusGeometry(0.135, 0.028, 8, 16), GOLD_HEX, 0, 0.58, 0.27),
+      heroPart(new THREE.SphereGeometry(0.185, 14, 10), SUIT_HEX, -0.46, 0.72, 0, 0, 0, 0.22, 1.12, 0.82, 0.95, ROLE_SUIT),
+      heroPart(new THREE.SphereGeometry(0.185, 14, 10), SUIT_HEX, 0.46, 0.72, 0, 0, 0, -0.22, 1.12, 0.82, 0.95, ROLE_SUIT),
+      heroPart(new THREE.OctahedronGeometry(0.075, 0), GOLD_HEX, -0.24, 0.75, 0.18, 0, 0, 0, 1, 1, 0.5, ROLE_TRIM),
+      heroPart(new THREE.OctahedronGeometry(0.075, 0), GOLD_HEX, 0.24, 0.75, 0.18, 0, 0, 0, 1, 1, 0.5, ROLE_TRIM),
+      heroPart(new THREE.TorusGeometry(0.135, 0.028, 8, 16), GOLD_HEX, 0, 0.58, 0.27, 0, 0, 0, 1, 1, 1, ROLE_TRIM),
       // Sleek Curved Helmet, Chin Guard, Dorsal Crest & Swept Gold Wing-Fins
-      heroPart(new THREE.SphereGeometry(0.23, 18, 14), SUIT_HEX, 0, 1.03, 0.02, 0, 0, 0, 0.96, 1.08, 1.04),
-      heroPart(new THREE.CylinderGeometry(0.19, 0.14, 0.16, 14), DARK_HEX, 0, 0.93, 0.04, 0, 0, 0, 0.94, 1, 1.02),
-      heroPart(new THREE.BoxGeometry(0.05, 0.14, 0.34), GOLD_HEX, 0, 1.23, -0.01, -0.18, 0, 0),
-      heroPart(new THREE.ConeGeometry(0.065, 0.28, 4), GOLD_HEX, -0.23, 1.12, -0.04, -1.05, 0, 0.28, 0.55, 1, 1),
-      heroPart(new THREE.ConeGeometry(0.065, 0.28, 4), GOLD_HEX, 0.23, 1.12, -0.04, -1.05, 0, -0.28, 0.55, 1, 1),
+      heroPart(new THREE.SphereGeometry(0.23, 18, 14), SUIT_HEX, 0, 1.03, 0.02, 0, 0, 0, 0.96, 1.08, 1.04, ROLE_SUIT),
+      heroPart(new THREE.CylinderGeometry(0.19, 0.14, 0.16, 14), DARK_HEX, 0, 0.93, 0.04, 0, 0, 0, 0.94, 1, 1.02, ROLE_DARK),
+      heroPart(new THREE.BoxGeometry(0.05, 0.14, 0.34), GOLD_HEX, 0, 1.23, -0.01, -0.18, 0, 0, 1, 1, 1, ROLE_TRIM),
+      heroPart(new THREE.ConeGeometry(0.065, 0.28, 4), GOLD_HEX, -0.23, 1.12, -0.04, -1.05, 0, 0.28, 0.55, 1, 1, ROLE_TRIM),
+      heroPart(new THREE.ConeGeometry(0.065, 0.28, 4), GOLD_HEX, 0.23, 1.12, -0.04, -1.05, 0, -0.28, 0.55, 1, 1, ROLE_TRIM),
     ]);
-    const torsoMesh = new THREE.Mesh(torsoGeom, bodyMat);
+    const torsoMesh = new THREE.Mesh(torsoMerged.geom, bodyMat);
 
     // Merged Glowing Diamond Chest Core + Wraparound Curved Helmet Visor (1 Mesh)
-    const coreVisorGeom = mergeHeroParts([
+    const coreVisorMerged = mergeHeroParts([
       heroPart(new THREE.OctahedronGeometry(0.125, 0), 0xffffff, 0, 0.58, 0.28, 0, 0, 0, 1, 1.15, 0.45),
       heroPart(
         new THREE.CylinderGeometry(0.233, 0.226, 0.1, 16, 1, false, -1.05, 2.1),
@@ -215,10 +249,11 @@ export class HeroModel {
         0
       ),
     ]);
-    const coreVisorMesh = new THREE.Mesh(coreVisorGeom, this.coreGlowMat);
+    const coreVisorMesh = new THREE.Mesh(coreVisorMerged.geom, this.coreGlowMat);
 
     this.torsoGroup.add(torsoMesh, coreVisorMesh);
-    this.disposableGeoms.push(torsoGeom, coreVisorGeom);
+    this.disposableGeoms.push(torsoMerged.geom, coreVisorMerged.geom);
+    this.recolorTargets.push(torsoMerged);
 
     // =========================================================================
     // 2. SCULPTED ARMS WITH ATHLETIC ELBOW BEND & GOLDEN GAUNTLETS (2 Meshes)
@@ -226,10 +261,10 @@ export class HeroModel {
     this.leftArmPivot.position.set(-0.49, 0.69, 0);
     this.rightArmPivot.position.set(0.49, 0.69, 0);
 
-    const buildArmGeom = (sideSign: number): THREE.BufferGeometry =>
+    const buildArmGeom = (sideSign: number) =>
       mergeHeroParts([
-        heroPart(new THREE.CapsuleGeometry(0.105, 0.2, 6, 12), SUIT_HEX, 0, -0.15, 0),
-        heroPart(new THREE.CylinderGeometry(0.105, 0.128, 0.28, 12), GOLD_HEX, 0, -0.42, 0.05, -0.28, 0, 0),
+        heroPart(new THREE.CapsuleGeometry(0.105, 0.2, 6, 12), SUIT_HEX, 0, -0.15, 0, 0, 0, 0, 1, 1, 1, ROLE_SUIT),
+        heroPart(new THREE.CylinderGeometry(0.105, 0.128, 0.28, 12), GOLD_HEX, 0, -0.42, 0.05, -0.28, 0, 0, 1, 1, 1, ROLE_TRIM),
         heroPart(
           new THREE.ConeGeometry(0.045, 0.22, 4),
           GOLD_HEX,
@@ -238,16 +273,21 @@ export class HeroModel {
           0.02,
           0.05,
           0,
-          -sideSign * 0.18
+          -sideSign * 0.18,
+          1,
+          1,
+          1,
+          ROLE_TRIM
         ),
-        heroPart(new THREE.SphereGeometry(0.128, 12, 10), DARK_HEX, 0, -0.58, 0.1),
+        heroPart(new THREE.SphereGeometry(0.128, 12, 10), DARK_HEX, 0, -0.58, 0.1, 0, 0, 0, 1, 1, 1, ROLE_DARK),
       ]);
 
-    const leftArmGeom = buildArmGeom(-1);
-    const rightArmGeom = buildArmGeom(1);
-    this.leftArmPivot.add(new THREE.Mesh(leftArmGeom, bodyMat));
-    this.rightArmPivot.add(new THREE.Mesh(rightArmGeom, bodyMat));
-    this.disposableGeoms.push(leftArmGeom, rightArmGeom);
+    const leftArmMerged = buildArmGeom(-1);
+    const rightArmMerged = buildArmGeom(1);
+    this.leftArmPivot.add(new THREE.Mesh(leftArmMerged.geom, bodyMat));
+    this.rightArmPivot.add(new THREE.Mesh(rightArmMerged.geom, bodyMat));
+    this.disposableGeoms.push(leftArmMerged.geom, rightArmMerged.geom);
+    this.recolorTargets.push(leftArmMerged, rightArmMerged);
 
     this.leftFistAnchor.position.set(0, -0.58, 0.1);
     this.rightFistAnchor.position.set(0, -0.58, 0.1);
@@ -268,8 +308,8 @@ export class HeroModel {
     this.capeBaseY = new Float32Array(capePos.count);
 
     for (let i = 0; i < capePos.count; i++) {
-      const ny = Math.min(1, Math.max(0, -capePos.getY(i) / CAPE_LENGTH)); // 0 at shoulders, 1 at hem
-      const widthHere = 0.66 + ny * 0.44; // Flares gracefully from 0.66m to 1.10m
+      const ny = Math.min(1, Math.max(0, -capePos.getY(i) / CAPE_LENGTH));
+      const widthHere = 0.66 + ny * 0.44;
       const bx = capePos.getX(i) * widthHere;
       const by = capePos.getY(i);
       this.capeBaseX[i] = bx;
@@ -278,7 +318,7 @@ export class HeroModel {
     }
     this.capeGeom.computeVertexNormals();
 
-    const capeMesh = new THREE.Mesh(this.capeGeom, capeMat);
+    const capeMesh = new THREE.Mesh(this.capeGeom, this.capeMat);
     this.capePivot.add(capeMesh);
     this.disposableGeoms.push(this.capeGeom);
 
@@ -288,14 +328,14 @@ export class HeroModel {
     this.leftLegPivot.position.set(-0.19, 0.94, 0);
     this.rightLegPivot.position.set(0.19, 0.94, 0);
 
-    const buildLegGeom = (sideSign: number): THREE.BufferGeometry =>
+    const buildLegGeom = (sideSign: number) =>
       mergeHeroParts([
-        heroPart(new THREE.CapsuleGeometry(0.13, 0.24, 6, 12), DARK_HEX, 0, -0.22, 0),
-        heroPart(new THREE.OctahedronGeometry(0.105, 0), GOLD_HEX, 0, -0.43, 0.1, 0, 0, 0, 0.95, 1.1, 0.55),
-        heroPart(new THREE.CylinderGeometry(0.132, 0.1, 0.36, 12), SUIT_HEX, 0, -0.64, -0.01),
-        heroPart(new THREE.CylinderGeometry(0.144, 0.136, 0.08, 12), GOLD_HEX, 0, -0.48, 0),
-        heroPart(new THREE.SphereGeometry(0.13, 12, 10), SUIT_HEX, 0, -0.85, 0.05, 0, 0, 0, 0.92, 0.65, 1.48),
-        heroPart(new THREE.BoxGeometry(0.23, 0.05, 0.36), GOLD_HEX, 0, -0.9, 0.04),
+        heroPart(new THREE.CapsuleGeometry(0.13, 0.24, 6, 12), DARK_HEX, 0, -0.22, 0, 0, 0, 0, 1, 1, 1, ROLE_DARK),
+        heroPart(new THREE.OctahedronGeometry(0.105, 0), GOLD_HEX, 0, -0.43, 0.1, 0, 0, 0, 0.95, 1.1, 0.55, ROLE_TRIM),
+        heroPart(new THREE.CylinderGeometry(0.132, 0.1, 0.36, 12), SUIT_HEX, 0, -0.64, -0.01, 0, 0, 0, 1, 1, 1, ROLE_SUIT),
+        heroPart(new THREE.CylinderGeometry(0.144, 0.136, 0.08, 12), GOLD_HEX, 0, -0.48, 0, 0, 0, 0, 1, 1, 1, ROLE_TRIM),
+        heroPart(new THREE.SphereGeometry(0.13, 12, 10), SUIT_HEX, 0, -0.85, 0.05, 0, 0, 0, 0.92, 0.65, 1.48, ROLE_SUIT),
+        heroPart(new THREE.BoxGeometry(0.23, 0.05, 0.36), GOLD_HEX, 0, -0.9, 0.04, 0, 0, 0, 1, 1, 1, ROLE_TRIM),
         heroPart(
           new THREE.ConeGeometry(0.045, 0.2, 4),
           GOLD_HEX,
@@ -304,15 +344,20 @@ export class HeroModel {
           -0.06,
           -0.85,
           0,
-          -sideSign * 0.25
+          -sideSign * 0.25,
+          1,
+          1,
+          1,
+          ROLE_TRIM
         ),
       ]);
 
-    const leftLegGeom = buildLegGeom(-1);
-    const rightLegGeom = buildLegGeom(1);
-    this.leftLegPivot.add(new THREE.Mesh(leftLegGeom, bodyMat));
-    this.rightLegPivot.add(new THREE.Mesh(rightLegGeom, bodyMat));
-    this.disposableGeoms.push(leftLegGeom, rightLegGeom);
+    const leftLegMerged = buildLegGeom(-1);
+    const rightLegMerged = buildLegGeom(1);
+    this.leftLegPivot.add(new THREE.Mesh(leftLegMerged.geom, bodyMat));
+    this.rightLegPivot.add(new THREE.Mesh(rightLegMerged.geom, bodyMat));
+    this.disposableGeoms.push(leftLegMerged.geom, rightLegMerged.geom);
+    this.recolorTargets.push(leftLegMerged, rightLegMerged);
 
     this.leftBootAnchor.position.set(0, -0.94, 0.03);
     this.rightBootAnchor.position.set(0, -0.94, 0.03);
@@ -349,9 +394,50 @@ export class HeroModel {
     this.visual.add(this.auraMesh);
     this.disposableGeoms.push(auraGeom);
     this.disposableMats.push(this.auraMat);
+
+    this.setColorSlot(initialColorSlot);
   }
 
-  update(player: PlayerSimState, horizSpeed: number, dt: number): void {
+  setColorSlot(slot: number): void {
+    const safeSlot = ((slot % 4) + 4) % 4;
+    if (safeSlot === this.currentColorSlot && this.baseCoreHex !== 0) {
+      // Allow initial call or actual slot change
+      if (this.currentColorSlot === safeSlot) {
+        const pal = getHeroPalette(safeSlot);
+        if (this.baseCoreHex === pal.coreHex && this.capeMat.color.getHex() === pal.capeHex) {
+          return;
+        }
+      }
+    }
+    this.currentColorSlot = safeSlot;
+    const pal = getHeroPalette(safeSlot);
+    const cSuit = new THREE.Color(pal.suitHex);
+    const cDark = new THREE.Color(pal.darkHex);
+    const cTrim = new THREE.Color(pal.trimHex);
+
+    for (let t = 0; t < this.recolorTargets.length; t++) {
+      const target = this.recolorTargets[t];
+      const attr = target.geom.getAttribute('color') as THREE.BufferAttribute;
+      const roles = target.roles;
+      for (let v = 0; v < roles.length; v++) {
+        const r = roles[v];
+        if (r === ROLE_SUIT) {
+          attr.setXYZ(v, cSuit.r, cSuit.g, cSuit.b);
+        } else if (r === ROLE_DARK) {
+          attr.setXYZ(v, cDark.r, cDark.g, cDark.b);
+        } else if (r === ROLE_TRIM) {
+          attr.setXYZ(v, cTrim.r, cTrim.g, cTrim.b);
+        }
+      }
+      attr.needsUpdate = true;
+    }
+
+    this.capeMat.color.setHex(pal.capeHex);
+    this.baseCoreHex = pal.coreHex;
+    this.coreGlowMat.color.setHex(pal.coreHex);
+  }
+
+  update(player: HeroPoseInput, horizSpeed: number, dt: number): void {
     this.auraClock += dt;
 
     // Smooth yaw-turn angular velocity for dynamic cape lateral whip
@@ -522,7 +608,7 @@ export class HeroModel {
     this.coreGlowMat.color.setHex(
       player.overdriveTimer > 0 && Math.floor(this.auraClock * 12) % 2 === 0
         ? 0xfef08a
-        : 0x38f9ff
+        : this.baseCoreHex
     );
 
     // =========================================================================
@@ -613,7 +699,7 @@ export class HeroModel {
       }
     }
 
-    // Overdrive Energy Shell
+    // Overdrive / Spawn Invuln Shield Shell
     if (player.overdriveTimer > 0) {
       this.auraMesh.visible = true;
       const pulse = 1.0 + Math.sin(this.auraClock * 18) * 0.1;
@@ -622,7 +708,14 @@ export class HeroModel {
       this.auraMesh.rotation.x += dt * 1.4;
       this.auraMat.color.setHex(Math.floor(this.auraClock * 9) % 2 === 0 ? 0xfacc15 : 0x38f9ff);
       this.auraMat.opacity = 0.36;
-    } else if (player.overdrive >= 100) {
+    } else if (player.invulnTimer > 0) {
+      this.auraMesh.visible = true;
+      const pulse = 0.98 + Math.sin(this.auraClock * 14) * 0.08;
+      this.auraMesh.scale.set(pulse, pulse * 1.12, pulse);
+      this.auraMesh.rotation.y += dt * 2.8;
+      this.auraMat.color.setHex(this.baseCoreHex);
+      this.auraMat.opacity = 0.28 + Math.sin(this.auraClock * 16) * 0.1;
+    } else if ((player.overdrive ?? 0) >= 100) {
       this.auraMesh.visible = true;
       const pulse = 0.88 + Math.sin(this.auraClock * 8) * 0.07;
       this.auraMesh.scale.set(pulse, pulse * 1.1, pulse);

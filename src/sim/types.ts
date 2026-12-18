@@ -10,8 +10,26 @@ export type CellDamageStateValue = (typeof CellDamageState)[keyof typeof CellDam
 
 export type RunMode = 'blitz' | 'sandbox';
 
+export type PvpMoveKind =
+  | 'punch'
+  | 'finisher'
+  | 'stomp'
+  | 'slam'
+  | 'dash'
+  | 'wallkick'
+  | 'explosion'
+  | 'hypernova'
+  | 'wave';
+
 export interface PlayerSimState {
   actorId: string;
+  colorSlot: number;
+  hp: number;
+  maxHp: number;
+  invulnTimer: number;
+  koRespawnTimer: number;
+  kos: number;
+  deaths: number;
   pos: Vec3Tuple;
   prevPos: Vec3Tuple;
   vel: Vec3Tuple;
@@ -40,6 +58,50 @@ export interface PlayerSimState {
   comboTimer: number;
   maxCombo: number;
   buildingsCollapsed: number;
+}
+
+export interface RemoteHeroState {
+  actorId: string;
+  handle: string;
+  colorSlot: number;
+  pos: Vec3Tuple;
+  prevPos: Vec3Tuple;
+  targetPos: Vec3Tuple;
+  vel: Vec3Tuple;
+  yaw: number;
+  targetYaw: number;
+  grounded: boolean;
+  onWall: boolean;
+  jumpsUsed: number;
+  jumpCharge: number;
+  isSlamming: boolean;
+  dashTimer: number;
+  overdriveTimer: number;
+  punchComboStep: number;
+  punchAnimTimer: number;
+  hp: number;
+  maxHp: number;
+  invulnTimer: number;
+  koRespawnTimer: number;
+  kos: number;
+  deaths: number;
+}
+
+export interface PvpHitEvent {
+  attackerId: string;
+  targetId: string;
+  damage: number;
+  impulse: Vec3Tuple;
+  impactPos: Vec3Tuple;
+  move: PvpMoveKind;
+}
+
+export interface WorldRadialEvent {
+  pos: Vec3Tuple;
+  radius: number;
+  maxDamage: number;
+  baseImpulse: number;
+  damageType: 'punch' | 'slam' | 'wallkick';
 }
 
 export interface SimWorldState {

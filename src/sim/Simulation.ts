@@ -5,19 +5,24 @@ import {
   GRAVITY,
   SIDEWALK_HEIGHT,
 } from '../shared/constants';
+import { PVP_SPAWN_POINTS } from '../shared/heroPalettes';
 import { CellKind, DebrisVisualKind, type CellKindValue } from './CityTypes';
 import { CityWorld } from './CityWorld';
 import { DebrisPool } from './DebrisPool';
 import { TrafficSystem, type TrafficHitResult } from './TrafficSystem';
 import { Mulberry32 } from './prng';
 import { getComboMultiplier, getHeroLevelStats, levelFromXp } from './progression';
-import type { DestructionEvent, HeroActionEvent, PlayerCommand } from './protocol';
+import type { DamageType, DestructionEvent, HeroActionEvent, PlayerCommand } from './protocol';
 import {
   CellDamageState,
   type PlayerSimState,
+  type PvpHitEvent,
+  type PvpMoveKind,
+  type RemoteHeroState,
   type RunMode,
   type SimWorldState,
   type Vec3Tuple,
+  type WorldRadialEvent,
 } from './types';
 
 const HERO_BASE_SPEED = 20.5;
@@ -52,6 +57,12 @@ export class Simulation {
   readonly traffic: TrafficSystem;
   readonly events: DestructionEvent[] = [];
   readonly actionEvents: HeroActionEvent[] = [];
+  readonly remotePlayers: RemoteHeroState[] = [];
+  readonly pvpHits: PvpHitEvent[] = [];
+  readonly worldRadials: WorldRadialEvent[] = [];
+
+  private readonly dashHitActors = new Set<string>();
+  private readonly waveHitCooldownTick = new Map<string, number>();
 
   // Ranged Hypernova Overdrive piercing shockwave pool (SoA, zero allocations)
   readonly waveCapacity = MAX_WAVES;
@@ -102,6 +113,13 @@ export class Simulation {
 
     const player: PlayerSimState = {
       actorId,
+      colorSlot: 0,
+      hp: 100,
+      maxHp: 100,
+      invulnTimer: 0,
+      koRespawnTimer: 0,
+      kos: 0,
+      deaths: 0,
       pos: [0, SIDEWALK_HEIGHT, 0],
       prevPos: [0, SIDEWALK_HEIGHT, 0],
       vel: [0, 0, 0],
@@ -179,12 +197,16 @@ export class Simulation {
   step(commands: readonly PlayerCommand[]): void {
     this.events.length = 0;
     this.actionEvents.length = 0;
+    this.pvpHits.length = 0;
+    this.worldRadials.length = 0;
 
     const p = this.state.player;
     p.prevPos[0] = p.pos[0];
     p.prevPos[1] = p.pos[1];
     p.prevPos[2] = p.pos[2];
 
+    if (p.invulnTimer > 0) p.invulnTimer = Math.max(0, p.invulnTimer - FIXED_DT);
+    if (p.koRespawnTimer > 0) p.koRespawnTimer = Math.max(0, p.koRespawnTimer - FIXED_DT);
     if (this.punchCooldown > 0) this.punchCooldown = Math.max(0, this.punchCooldown - FIXED_DT);
     if (p.dashCooldown > 0) p.dashCooldown = Math.max(0, p.dashCooldown - FIXED_DT);
     if (p.punchAnimTimer > 0) p.punchAnimTimer = Math.max(0, p.punchAnimTimer - FIXED_DT);
@@ -210,7 +232,7 @@ export class Simulation {
 
     this.traffic.step(FIXED_DT);
 
-    if (!this.state.runFinished) {
+    if (!this.state.runFinished && p.koRespawnTimer <= 0) {
       for (let i = 0; i < commands.length; i++) {
         this.applyCommand(commands[i]);
       }
@@ -225,14 +247,19 @@ export class Simulation {
       this.integratePlayer();
     } else {
       p.jumpCharge = 0;
+      p.dashTimer = 0;
+      p.isSlamming = false;
       p.vel[0] *= 0.85;
       p.vel[2] *= 0.85;
-      this.integratePlayer();
+      if (p.koRespawnTimer <= 0) {
+        this.integratePlayer();
+      }
     }
 
     this.stepOverdriveWaves();
     this.stepCarBowling();
 
+    const preExpEventCount = this.actionEvents.length;
     const expRes = this.city.flushExplosions(
       p.actorId,
       this.state.tick,
@@ -247,6 +274,26 @@ export class Simulation {
         expRes.xpEarned,
         Math.max(2, Math.min(14, Math.ceil(expRes.hitCount * 0.25)))
       );
+    }
+    if (expRes.count > 0) {
+      for (let i = preExpEventCount; i < this.actionEvents.length; i++) {
+        const ev = this.actionEvents[i];
+        if (ev.type === 'explosion') {
+          this.checkPvpSphereHit(
+            ev.pos[0],
+            ev.pos[1],
+            ev.pos[2],
+            8.0,
+            30,
+            0,
+            1,
+            0,
+            32,
+            15,
+            'explosion'
+          );
+        }
+      }
     }
 
     const collapseXp = this.city.stepCollapses(
@@ -366,6 +413,302 @@ export class Simulation {
 
   private comboStepsFromHits(hitCount: number): number {
     return Math.max(1, Math.min(12, Math.ceil(hitCount * 0.25)));
+  }
+
+  private recordWorldRadial(
+    center: Vec3Tuple,
+    radius: number,
+    maxDamage: number,
+    baseImpulse: number,
+    damageType: DamageType
+  ): void {
+    const dt: 'punch' | 'slam' | 'wallkick' =
+      damageType === 'wallkick' ? 'wallkick' : damageType === 'punch' ? 'punch' : 'slam';
+    this.worldRadials.push({
+      pos: [center[0], center[1], center[2]],
+      radius,
+      maxDamage,
+      baseImpulse,
+      damageType: dt,
+    });
+  }
+
+  applyRemoteWorldRadial(
+    actorId: string,
+    pos: Vec3Tuple,
+    radius: number,
+    maxDamage: number,
+    baseImpulse: number,
+    damageType: 'punch' | 'slam' | 'wallkick'
+  ): number {
+    const res = this.city.applyRadialDamage(
+      pos,
+      radius,
+      maxDamage,
+      baseImpulse,
+      actorId,
+      damageType,
+      this.state.tick,
+      this.events,
+      this.debris,
+      this.rng,
+      this.queryScratch
+    );
+    return res.hitCount;
+  }
+
+  private checkPvpSphereHit(
+    cx: number,
+    cy: number,
+    cz: number,
+    radius: number,
+    baseDamage: number,
+    fallbackDirX: number,
+    fallbackDirY: number,
+    fallbackDirZ: number,
+    knockbackSpeed: number,
+    upBoost: number,
+    move: PvpMoveKind,
+    uniqueSet?: Set<string>,
+    waveCooldown = false
+  ): number {
+    const rPlayers = this.remotePlayers;
+    if (rPlayers.length === 0) return 0;
+
+    const p = this.state.player;
+    const hitRadius = radius + 0.75;
+    const hitRadiusSq = hitRadius * hitRadius;
+    let hits = 0;
+
+    for (let i = 0; i < rPlayers.length; i++) {
+      const rp = rPlayers[i];
+      if (rp.hp <= 0 || rp.koRespawnTimer > 0 || rp.invulnTimer > 0) continue;
+      if (uniqueSet && uniqueSet.has(rp.actorId)) continue;
+      if (waveCooldown) {
+        const lastTick = this.waveHitCooldownTick.get(rp.actorId) ?? -999;
+        if (this.state.tick - lastTick < 14) continue;
+      }
+
+      const rx = rp.pos[0] - cx;
+      const ry = rp.pos[1] + 1.0 - cy;
+      const rz = rp.pos[2] - cz;
+      const distSq = rx * rx + ry * ry + rz * rz;
+      if (distSq > hitRadiusSq) continue;
+
+      const dist = Math.sqrt(distSq);
+      const radialFalloff =
+        move === 'slam' || move === 'explosion' || move === 'hypernova'
+          ? Math.max(0.6, 1.0 - (dist / Math.max(0.1, hitRadius)) * 0.4)
+          : 1.0;
+      const damage = Math.max(1, Math.round(baseDamage * radialFalloff));
+
+      let dirX = rx;
+      let dirZ = rz;
+      const hLen = Math.hypot(dirX, dirZ);
+      if (hLen > 0.2) {
+        dirX /= hLen;
+        dirZ /= hLen;
+      } else {
+        const fLen = Math.hypot(fallbackDirX, fallbackDirZ) || 1;
+        dirX = fallbackDirX / fLen;
+        dirZ = fallbackDirZ / fLen;
+      }
+
+      const kbMag = knockbackSpeed * radialFalloff;
+      this.pvpHits.push({
+        attackerId: p.actorId,
+        targetId: rp.actorId,
+        damage,
+        impulse: [
+          dirX * kbMag,
+          Math.max(upBoost, fallbackDirY * 8 + upBoost * radialFalloff),
+          dirZ * kbMag,
+        ],
+        impactPos: [rp.pos[0], rp.pos[1] + 1.05, rp.pos[2]],
+        move,
+      });
+
+      if (uniqueSet) uniqueSet.add(rp.actorId);
+      if (waveCooldown) this.waveHitCooldownTick.set(rp.actorId, this.state.tick);
+      hits += 1;
+    }
+
+    return hits;
+  }
+
+  upsertRemotePlayer(
+    actorId: string,
+    handle: string,
+    colorSlot: number,
+    spawnPos?: Vec3Tuple
+  ): RemoteHeroState {
+    for (let i = 0; i < this.remotePlayers.length; i++) {
+      const existing = this.remotePlayers[i];
+      if (existing.actorId === actorId) {
+        existing.handle = handle;
+        existing.colorSlot = colorSlot;
+        return existing;
+      }
+    }
+    const pad = PVP_SPAWN_POINTS[colorSlot % PVP_SPAWN_POINTS.length];
+    const sx = spawnPos ? spawnPos[0] : pad[0];
+    const sy = spawnPos ? spawnPos[1] : pad[1];
+    const sz = spawnPos ? spawnPos[2] : pad[2];
+    const created: RemoteHeroState = {
+      actorId,
+      handle,
+      colorSlot,
+      pos: [sx, sy, sz],
+      prevPos: [sx, sy, sz],
+      targetPos: [sx, sy, sz],
+      vel: [0, 0, 0],
+      yaw: pad[3],
+      targetYaw: pad[3],
+      grounded: true,
+      onWall: false,
+      jumpsUsed: 0,
+      jumpCharge: 0,
+      isSlamming: false,
+      dashTimer: 0,
+      overdriveTimer: 0,
+      punchComboStep: 0,
+      punchAnimTimer: 0,
+      hp: 100,
+      maxHp: 100,
+      invulnTimer: 2.0,
+      koRespawnTimer: 0,
+      kos: 0,
+      deaths: 0,
+    };
+    this.remotePlayers.push(created);
+    return created;
+  }
+
+  removeRemotePlayer(actorId: string): void {
+    for (let i = 0; i < this.remotePlayers.length; i++) {
+      if (this.remotePlayers[i].actorId === actorId) {
+        this.remotePlayers.splice(i, 1);
+        return;
+      }
+    }
+  }
+
+  clearRemotePlayers(): void {
+    this.remotePlayers.length = 0;
+    this.dashHitActors.clear();
+    this.waveHitCooldownTick.clear();
+  }
+
+  pickSafeSpawnIndex(preferredSlot: number): number {
+    let bestIdx =
+      ((preferredSlot % PVP_SPAWN_POINTS.length) + PVP_SPAWN_POINTS.length) %
+      PVP_SPAWN_POINTS.length;
+    if (this.remotePlayers.length === 0) return bestIdx;
+
+    let bestMinDistSq = -1;
+    for (let idx = 0; idx < PVP_SPAWN_POINTS.length; idx++) {
+      const pad = PVP_SPAWN_POINTS[idx];
+      let minDistSq = Infinity;
+      for (let r = 0; r < this.remotePlayers.length; r++) {
+        const rp = this.remotePlayers[r];
+        if (rp.koRespawnTimer > 0) continue;
+        const dx = pad[0] - rp.pos[0];
+        const dz = pad[2] - rp.pos[2];
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minDistSq) minDistSq = dSq;
+      }
+      if (minDistSq > bestMinDistSq) {
+        bestMinDistSq = minDistSq;
+        bestIdx = idx;
+      }
+    }
+    return bestIdx;
+  }
+
+  spawnLocalAtSlot(slot: number, resetScore = false): Vec3Tuple {
+    const p = this.state.player;
+    p.colorSlot = slot;
+    const spawnIdx = this.pickSafeSpawnIndex(slot);
+    const pad = PVP_SPAWN_POINTS[spawnIdx];
+    const groundY = this.getGroundHeightAt(pad[0], pad[2], 12);
+    p.pos[0] = pad[0];
+    p.pos[1] = Math.max(pad[1], groundY);
+    p.pos[2] = pad[2];
+    p.prevPos[0] = p.pos[0];
+    p.prevPos[1] = p.pos[1];
+    p.prevPos[2] = p.pos[2];
+    p.vel[0] = 0;
+    p.vel[1] = 0;
+    p.vel[2] = 0;
+    p.yaw = pad[3];
+    p.grounded = true;
+    p.onWall = false;
+    p.canWallKick = false;
+    p.jumpsUsed = 0;
+    p.jumpBoostTimer = 0;
+    p.jumpCharge = 0;
+    p.airDashesLeft = p.maxAirDashes;
+    p.isSlamming = false;
+    p.dashTimer = 0;
+    p.dashCooldown = 0;
+    p.hp = p.maxHp;
+    p.invulnTimer = 2.2;
+    p.koRespawnTimer = 0;
+    if (resetScore) {
+      p.kos = 0;
+      p.deaths = 0;
+    }
+    return [p.pos[0], p.pos[1], p.pos[2]];
+  }
+
+  applyLocalPvpDamage(newHp: number, ix: number, iy: number, iz: number): void {
+    const p = this.state.player;
+    p.hp = Math.max(0, Math.min(p.maxHp, newHp));
+    p.vel[0] += ix;
+    p.vel[1] = Math.max(p.vel[1], iy);
+    p.vel[2] += iz;
+    p.grounded = false;
+    p.onWall = false;
+    p.isSlamming = false;
+    if (p.hp <= 0) {
+      p.koRespawnTimer = 2.4;
+      p.dashTimer = 0;
+      p.jumpCharge = 0;
+    }
+  }
+
+  interpolateRemotePlayers(dt: number): void {
+    const posBlend = Math.min(1, dt * 16);
+    const yawBlend = Math.min(1, dt * 18);
+    for (let i = 0; i < this.remotePlayers.length; i++) {
+      const rp = this.remotePlayers[i];
+      if (rp.invulnTimer > 0) rp.invulnTimer = Math.max(0, rp.invulnTimer - dt);
+      if (rp.koRespawnTimer > 0) rp.koRespawnTimer = Math.max(0, rp.koRespawnTimer - dt);
+      if (rp.punchAnimTimer > 0) rp.punchAnimTimer = Math.max(0, rp.punchAnimTimer - dt);
+      if (rp.dashTimer > 0) rp.dashTimer = Math.max(0, rp.dashTimer - dt);
+      if (rp.overdriveTimer > 0) rp.overdriveTimer = Math.max(0, rp.overdriveTimer - dt);
+
+      rp.prevPos[0] = rp.pos[0];
+      rp.prevPos[1] = rp.pos[1];
+      rp.prevPos[2] = rp.pos[2];
+
+      rp.targetPos[0] += rp.vel[0] * dt * 0.45;
+      rp.targetPos[1] += rp.vel[1] * dt * 0.35;
+      rp.targetPos[2] += rp.vel[2] * dt * 0.45;
+
+      rp.pos[0] += (rp.targetPos[0] - rp.pos[0]) * posBlend;
+      rp.pos[1] += (rp.targetPos[1] - rp.pos[1]) * posBlend;
+      rp.pos[2] += (rp.targetPos[2] - rp.pos[2]) * posBlend;
+
+      let yawDiff = rp.targetYaw - rp.yaw;
+      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+      rp.yaw += yawDiff * yawBlend;
+    }
+  }
+
+  grantCombatXp(xpGain: number, comboSteps = 1): void {
+    this.awardXp(xpGain, comboSteps);
   }
 
   private awardXp(xpGain: number, comboSteps: number): void {
@@ -505,6 +848,22 @@ export class Simulation {
       if (res.xpEarned > 0) {
         this.awardXp(res.xpEarned, this.comboStepsFromHits(res.hitCount));
       }
+      this.recordWorldRadial(this.impactScratch, 3.6, 3, 28, 'punch');
+      this.checkPvpSphereHit(
+        this.waveX[i],
+        this.waveY[i],
+        this.waveZ[i],
+        3.6,
+        22,
+        this.waveDx[i],
+        0,
+        this.waveDz[i],
+        26,
+        10,
+        'wave',
+        undefined,
+        true
+      );
 
       this.applyTrafficHit(
         this.waveX[i],
@@ -608,19 +967,20 @@ export class Simulation {
 
   private steerTowardTarget(dx: number, dz: number): [number, number] {
     const p = this.state.player;
-    let bestDot = 0.86;
+    let bestDot = 0.78;
     let bestDirX = dx;
     let bestDirZ = dz;
     let found = false;
 
-    // Prioritize moving Gold Trucks & traffic in front cone
-    for (let i = 0; i < this.traffic.capacity; i++) {
-      if (this.traffic.active[i] === 0) continue;
-      if (Math.abs(this.traffic.posY[i] - p.pos[1]) > 4.2) continue;
-      const tx = this.traffic.posX[i] - p.pos[0];
-      const tz = this.traffic.posZ[i] - p.pos[2];
+    // 1. Prioritize rival PvP superheroes within 9.5m front cone
+    for (let i = 0; i < this.remotePlayers.length; i++) {
+      const rp = this.remotePlayers[i];
+      if (rp.hp <= 0 || rp.koRespawnTimer > 0 || rp.invulnTimer > 0) continue;
+      if (Math.abs(rp.pos[1] - p.pos[1]) > 5.0) continue;
+      const tx = rp.pos[0] - p.pos[0];
+      const tz = rp.pos[2] - p.pos[2];
       const dist = Math.hypot(tx, tz);
-      if (dist < 0.5 || dist > 8.5) continue;
+      if (dist < 0.3 || dist > 9.5) continue;
       const ux = tx / dist;
       const uz = tz / dist;
       const dot = ux * dx + uz * dz;
@@ -629,6 +989,28 @@ export class Simulation {
         bestDirX = ux;
         bestDirZ = uz;
         found = true;
+      }
+    }
+
+    // 2. Prioritize moving Gold Trucks & traffic in front cone
+    if (!found) {
+      bestDot = 0.86;
+      for (let i = 0; i < this.traffic.capacity; i++) {
+        if (this.traffic.active[i] === 0) continue;
+        if (Math.abs(this.traffic.posY[i] - p.pos[1]) > 4.2) continue;
+        const tx = this.traffic.posX[i] - p.pos[0];
+        const tz = this.traffic.posZ[i] - p.pos[2];
+        const dist = Math.hypot(tx, tz);
+        if (dist < 0.5 || dist > 8.5) continue;
+        const ux = tx / dist;
+        const uz = tz / dist;
+        const dot = ux * dx + uz * dz;
+        if (dot > bestDot) {
+          bestDot = dot;
+          bestDirX = ux;
+          bestDirZ = uz;
+          found = true;
+        }
       }
     }
 
@@ -704,6 +1086,20 @@ export class Simulation {
     if (kickDamage.xpEarned > 0) {
       this.awardXp(kickDamage.xpEarned, this.comboStepsFromHits(kickDamage.hitCount));
     }
+    this.recordWorldRadial(this.impactScratch, 2.65, 2, 19 * stats.knockbackMult, 'wallkick');
+    this.checkPvpSphereHit(
+      p.pos[0],
+      p.pos[1] + 0.9,
+      p.pos[2],
+      3.5,
+      15,
+      wnX,
+      0.3,
+      wnZ,
+      20,
+      8,
+      'wallkick'
+    );
 
     this.wallChainCount = Math.min(8, this.wallChainCount + 1);
     p.vel[1] = 23.5 + this.wallChainCount * 0.9;
@@ -789,6 +1185,20 @@ export class Simulation {
           if (res.xpEarned > 0) {
             this.awardXp(res.xpEarned, this.comboStepsFromHits(res.hitCount));
           }
+          this.recordWorldRadial(this.impactScratch, 13.5, 3, 38, 'slam');
+          this.checkPvpSphereHit(
+            p.pos[0],
+            p.pos[1] + 1.2,
+            p.pos[2],
+            13.5,
+            42,
+            0,
+            1,
+            0,
+            40,
+            18,
+            'hypernova'
+          );
 
           this.applyTrafficHit(p.pos[0], p.pos[1] + 1.0, p.pos[2], 13.5, 0, 18, 0);
 
@@ -890,6 +1300,7 @@ export class Simulation {
           p.dashCooldown = p.overdriveTimer > 0 ? 0.22 : wasGrounded ? 0.45 : 0.26;
           p.isSlamming = false;
           p.onWall = false;
+          this.dashHitActors.clear();
           this.actionEvents.push({
             type: 'dash',
             tick: this.state.tick,
@@ -941,6 +1352,27 @@ export class Simulation {
             if (stompRes.xpEarned > 0) {
               this.awardXp(stompRes.xpEarned, this.comboStepsFromHits(stompRes.hitCount));
             }
+            const stompRadius = 5.4 + (p.level - 1) * 0.35;
+            this.recordWorldRadial(
+              this.impactScratch,
+              stompRadius,
+              2,
+              24 * stats.knockbackMult,
+              'slam'
+            );
+            this.checkPvpSphereHit(
+              p.pos[0],
+              p.pos[1] + 0.8,
+              p.pos[2],
+              6.0,
+              22,
+              0,
+              1,
+              0,
+              20,
+              14,
+              'stomp'
+            );
 
             this.applyTrafficHit(p.pos[0], p.pos[1] + 0.6, p.pos[2], 5.4, 0, 14, 0);
 
@@ -998,6 +1430,28 @@ export class Simulation {
           if (result.xpEarned > 0) {
             this.awardXp(result.xpEarned, this.comboStepsFromHits(result.hitCount));
           }
+          const punchRadius = stats.punchRadius * finisherScale;
+          const punchDmg = isFinisher ? Math.max(2, stats.punchDamage) : stats.punchDamage;
+          this.recordWorldRadial(
+            this.impactScratch,
+            punchRadius,
+            punchDmg,
+            23 * stats.knockbackMult * finisherScale,
+            'punch'
+          );
+          this.checkPvpSphereHit(
+            this.impactScratch[0],
+            this.impactScratch[1],
+            this.impactScratch[2],
+            isFinisher ? 5.8 : 4.6,
+            isFinisher ? 28 : 18,
+            dx,
+            0.35,
+            dz,
+            isFinisher ? 32 : 24,
+            isFinisher ? 15 : 9,
+            isFinisher ? 'finisher' : 'punch'
+          );
 
           this.applyTrafficHit(
             this.impactScratch[0],
@@ -1045,6 +1499,7 @@ export class Simulation {
 
     const heroMinY = p.pos[1] - 0.1;
     const heroMaxY = p.pos[1] + HERO_HEIGHT + 0.35;
+    let smashedAny = false;
 
     for (let i = 0; i < count; i++) {
       const cid = this.queryScratch[i];
@@ -1075,7 +1530,15 @@ export class Simulation {
       );
       if (xp > 0) {
         this.awardXp(xp, 1);
+        smashedAny = true;
       }
+    }
+
+    if (smashedAny) {
+      this.impactScratch[0] = p.pos[0];
+      this.impactScratch[1] = p.pos[1] + 1.0;
+      this.impactScratch[2] = p.pos[2];
+      this.recordWorldRadial(this.impactScratch, radius, 2, 16, 'punch');
     }
   }
 
@@ -1118,6 +1581,20 @@ export class Simulation {
       p.dashTimer = Math.max(0, p.dashTimer - FIXED_DT);
       this.performPropSmash(1.65, true);
       this.applyTrafficHit(p.pos[0], p.pos[1] + 0.8, p.pos[2], 1.8, p.vel[0] * 0.8, 10, p.vel[2] * 0.8);
+      this.checkPvpSphereHit(
+        p.pos[0],
+        p.pos[1] + 1.0,
+        p.pos[2],
+        2.5,
+        16,
+        p.vel[0],
+        0.3,
+        p.vel[2],
+        26,
+        9,
+        'dash',
+        this.dashHitActors
+      );
     } else if (p.overdriveTimer > 0) {
       this.performPropSmash(1.45, true);
       this.applyTrafficHit(p.pos[0], p.pos[1] + 0.8, p.pos[2], 1.6, p.vel[0] * 0.8, 10, p.vel[2] * 0.8);
@@ -1393,6 +1870,20 @@ export class Simulation {
       if (result.xpEarned > 0) {
         this.awardXp(result.xpEarned, this.comboStepsFromHits(result.hitCount));
       }
+      this.recordWorldRadial(this.impactScratch, slamRadius, 3, 28 * stats.knockbackMult, 'slam');
+      this.checkPvpSphereHit(
+        p.pos[0],
+        p.pos[1] + 0.8,
+        p.pos[2],
+        8.4,
+        35,
+        0,
+        1,
+        0,
+        34,
+        16,
+        'slam'
+      );
 
       this.applyTrafficHit(p.pos[0], p.pos[1] + 0.6, p.pos[2], slamRadius, 0, 18, 0);
 

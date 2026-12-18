@@ -42,13 +42,59 @@ interface LeaderboardEntry {
   created_at: number;
 }
 
+interface PeerPresence {
+  peerId: string;
+  username: string;
+  status: 'menu' | 'searching' | 'playing';
+  lastSeen: number;
+}
+
+interface PvpRoomRow {
+  room_id: string;
+  room_name: string;
+  host_peer_id: string;
+  host_name: string;
+  status: string;
+  target_kos: number;
+  player_count: number;
+  max_players: number;
+  is_quick_match: number;
+  created_at: number;
+  last_seen: number;
+}
+
+interface PresencePostPayload {
+  peerId?: unknown;
+  username?: unknown;
+  status?: unknown;
+  action?: unknown;
+  roomId?: unknown;
+  roomData?: {
+    roomId?: unknown;
+    roomName?: unknown;
+    status?: unknown;
+    targetKos?: unknown;
+    playerCount?: unknown;
+    maxPlayers?: unknown;
+    isQuickMatch?: unknown;
+  };
+}
+
 const LEADERBOARD_CACHE_KEY = 'top25:v1';
 const LEADERBOARD_TTL_SECONDS = 30;
 const ISOLATE_CACHE_TTL_MS = 15_000;
 const ID_PATTERN = /^[a-zA-Z0-9_-]{8,64}$/;
+const PVP_PEER_PATTERN = /^dst3d-[a-z0-9]{3,20}$/;
+
+const PEER_TTL_MS = 40_000;
+const ROOM_TTL_MS = 50_000;
+const MAX_ACTIVE_PEERS = 5000;
+const ALLOWED_TARGET_KOS = [3, 5, 10];
 
 let memCacheJson: string | null = null;
 let memCacheExpiresAt = 0;
+let pvpSchemaReady = false;
+const activePeers = new Map<string, PeerPresence>();
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -71,8 +117,197 @@ function sanitizeHandle(raw: unknown): string | null {
   return trimmed;
 }
 
+function clampText(raw: unknown, fallback: string, maxLen: number): string {
+  const s = typeof raw === 'string' ? raw.trim().replace(/\s+/g, ' ') : '';
+  return (s || fallback).slice(0, maxLen);
+}
+
 function isIntInRange(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+}
+
+function pruneActivePeers(now: number): void {
+  for (const [id, peer] of activePeers.entries()) {
+    if (now - peer.lastSeen > PEER_TTL_MS) {
+      activePeers.delete(id);
+    }
+  }
+}
+
+async function ensurePvpRoomsTable(db: D1Database): Promise<void> {
+  if (pvpSchemaReady) return;
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS pvp_rooms (
+        room_id TEXT PRIMARY KEY,
+        room_name TEXT NOT NULL,
+        host_peer_id TEXT NOT NULL,
+        host_name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'waiting',
+        target_kos INTEGER NOT NULL DEFAULT 5,
+        player_count INTEGER NOT NULL DEFAULT 1,
+        max_players INTEGER NOT NULL DEFAULT 4,
+        is_quick_match INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL
+      )`
+    )
+    .run();
+  await db
+    .prepare('CREATE INDEX IF NOT EXISTS idx_pvp_rooms_seen ON pvp_rooms(last_seen DESC)')
+    .run();
+  pvpSchemaReady = true;
+}
+
+async function buildPresencePayload(db: D1Database, now: number): Promise<Response> {
+  pruneActivePeers(now);
+  await ensurePvpRoomsTable(db);
+  await db.prepare('DELETE FROM pvp_rooms WHERE last_seen < ?').bind(now - ROOM_TTL_MS).run();
+
+  const rows = await db
+    .prepare(
+      `SELECT room_id, room_name, host_peer_id, host_name, status, target_kos, player_count, max_players, is_quick_match, created_at, last_seen
+       FROM pvp_rooms
+       WHERE last_seen >= ?
+       ORDER BY created_at DESC
+       LIMIT 25`
+    )
+    .bind(now - ROOM_TTL_MS)
+    .all<PvpRoomRow>();
+
+  let lookingCount = 0;
+  let playingCount = 0;
+  for (const peer of activePeers.values()) {
+    if (peer.status === 'searching') lookingCount += 1;
+    else if (peer.status === 'playing') playingCount += 1;
+  }
+
+  const rooms = (rows.results ?? []).map((r) => ({
+    roomId: r.room_id,
+    roomName: r.room_name,
+    hostPeerId: r.host_peer_id,
+    hostName: r.host_name,
+    status: r.status === 'full' ? 'full' : r.status === 'playing' ? 'playing' : 'waiting',
+    targetKos: ALLOWED_TARGET_KOS.includes(r.target_kos) ? r.target_kos : 5,
+    playerCount: Math.max(1, Math.min(4, r.player_count)),
+    maxPlayers: Math.max(2, Math.min(4, r.max_players)),
+    isQuickMatch: r.is_quick_match === 1,
+    createdAt: r.created_at,
+  }));
+
+  return jsonResponse({
+    onlineCount: Math.max(1, activePeers.size),
+    lookingCount,
+    playingCount,
+    rooms,
+  });
+}
+
+async function handlePresenceGet(env: Env): Promise<Response> {
+  return buildPresencePayload(env.DB, Date.now());
+}
+
+async function handlePresencePost(request: Request, env: Env): Promise<Response> {
+  let body: PresencePostPayload;
+  try {
+    const rawText = await request.text();
+    body = JSON.parse(rawText) as PresencePostPayload;
+  } catch {
+    return jsonResponse({ error: 'Invalid JSON body' }, 400);
+  }
+
+  if (!body || typeof body !== 'object') {
+    return jsonResponse({ error: 'Invalid payload' }, 400);
+  }
+
+  const peerId = typeof body.peerId === 'string' ? body.peerId.trim().toLowerCase() : '';
+  if (!PVP_PEER_PATTERN.test(peerId)) {
+    return jsonResponse({ error: 'Invalid peerId' }, 400);
+  }
+
+  const now = Date.now();
+  pruneActivePeers(now);
+  await ensurePvpRoomsTable(env.DB);
+
+  const username = clampText(body.username, 'Hero', 20);
+  const rawStatus = typeof body.status === 'string' ? body.status : 'menu';
+  const rawAction = typeof body.action === 'string' ? body.action : 'presence';
+
+  if (rawStatus === 'leave' || rawAction === 'ROOM_CLOSED' || rawAction === 'close_room') {
+    if (rawStatus === 'leave') {
+      activePeers.delete(peerId);
+    } else if (activePeers.has(peerId)) {
+      const existing = activePeers.get(peerId)!;
+      existing.status = 'menu';
+      existing.lastSeen = now;
+    }
+    // Ownership enforcement: a peer may only delete rooms whose room_id matches its peerId
+    await env.DB.prepare('DELETE FROM pvp_rooms WHERE room_id = ? OR host_peer_id = ?')
+      .bind(peerId, peerId)
+      .run();
+    return buildPresencePayload(env.DB, now);
+  }
+
+  const status: PeerPresence['status'] =
+    rawStatus === 'searching' || rawStatus === 'playing' ? rawStatus : 'menu';
+
+  if (activePeers.has(peerId) || activePeers.size < MAX_ACTIVE_PEERS) {
+    activePeers.set(peerId, {
+      peerId,
+      username,
+      status,
+      lastSeen: now,
+    });
+  }
+
+  if (rawAction === 'create_room' || rawAction === 'update_room') {
+    const rd = body.roomData ?? {};
+    // Enforce room ownership (room_id === peerId)
+    const roomId = peerId;
+    const roomName = clampText(rd.roomName, `${username}'s Arena`, 32);
+    const maxPlayers = Math.max(2, Math.min(4, Number(rd.maxPlayers) || 4));
+    const playerCount = Math.max(1, Math.min(maxPlayers, Number(rd.playerCount) || 1));
+    const rawTarget = Number(rd.targetKos);
+    const targetKos = ALLOWED_TARGET_KOS.includes(rawTarget) ? rawTarget : 5;
+    const roomStatus =
+      playerCount >= maxPlayers
+        ? 'full'
+        : rd.status === 'playing'
+          ? 'playing'
+          : 'waiting';
+    const isQuickMatch = rd.isQuickMatch === true ? 1 : 0;
+
+    await env.DB.prepare(
+      `INSERT INTO pvp_rooms (
+         room_id, room_name, host_peer_id, host_name, status, target_kos, player_count, max_players, is_quick_match, created_at, last_seen
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(room_id) DO UPDATE SET
+         room_name = excluded.room_name,
+         host_name = excluded.host_name,
+         status = excluded.status,
+         target_kos = excluded.target_kos,
+         player_count = excluded.player_count,
+         max_players = excluded.max_players,
+         is_quick_match = excluded.is_quick_match,
+         last_seen = excluded.last_seen`
+    )
+      .bind(
+        roomId,
+        roomName,
+        peerId,
+        username,
+        roomStatus,
+        targetKos,
+        playerCount,
+        maxPlayers,
+        isQuickMatch,
+        now,
+        now
+      )
+      .run();
+  }
+
+  return buildPresencePayload(env.DB, now);
 }
 
 async function handlePostScore(request: Request, env: Env): Promise<Response> {
@@ -291,6 +526,15 @@ export default {
       try {
         if (pathname === '/api/health' && request.method === 'GET') {
           return jsonResponse({ ok: true, timestamp: Date.now() });
+        }
+
+        if (pathname === '/api/presence') {
+          if (request.method === 'GET') {
+            return await handlePresenceGet(env);
+          }
+          if (request.method === 'POST') {
+            return await handlePresencePost(request, env);
+          }
         }
 
         if (pathname === '/api/score' && request.method === 'POST') {
