@@ -101,11 +101,13 @@ export function createCellGeometries(): THREE.BufferGeometry[] {
     makeBox(3.1, 0.16, 3.1, 0, -1.42, 0, 0xdbe3ee),
   ]);
 
-  // Wall: modular facade panel with subtle upper/lower horizontal bands
+  // Wall: modular facade panel with subtle upper/lower bands & recessed window frames
   geoms[CellKind.Wall] = mergeColoredParts([
     makeBox(3.0, 2.52, 3.0, 0, 0, 0, 0xffffff),
     makeBox(3.04, 0.24, 3.04, 0, 1.38, 0, 0xcbd5e1),
     makeBox(3.04, 0.24, 3.04, 0, -1.38, 0, 0xcbd5e1),
+    makeBox(1.5, 1.3, 3.06, 0, 0.08, 0, 0x334155),
+    makeBox(3.06, 1.3, 1.5, 0, 0.08, 0, 0x334155),
   ]);
 
   // Glass: inset glossy window pane with crisp dark mullion caps
@@ -191,6 +193,14 @@ export function createCellGeometries(): THREE.BufferGeometry[] {
     makeCylinder(0.22, 0.32, 1.9, 7, 0, -1.15, 0, 0x7c4a27),
     makeCylinder(0.55, 1.15, 1.45, 7, 0, 0.18, 0, 0x16a34a),
     makeCylinder(0.12, 0.88, 1.35, 7, 0, 1.25, 0, 0x4ade80),
+  ]);
+
+  // Generator: hazard-red high-voltage transformer box with yellow/cyan core
+  geoms[CellKind.Generator] = mergeColoredParts([
+    makeBox(1.42, 1.22, 1.42, 0, -0.1, 0, 0xff3b30),
+    makeBox(1.48, 0.22, 1.48, 0, -0.61, 0, 0x1e293b),
+    makeBox(1.46, 0.2, 1.46, 0, 0.52, 0, 0xfacc15),
+    makeCylinder(0.28, 0.32, 0.36, 8, 0, 0.66, 0, 0x38f9ff),
   ]);
 
   // Ensure exact property typing

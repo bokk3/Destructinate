@@ -87,6 +87,12 @@ export class DestructionVfx {
   private readonly geyserZ = new Float32Array(MAX_GEYSERS);
   private geyserCursor = 0;
 
+  // Bounty Tower Sky Beacons & Ranged Overdrive Shockwave Projectiles
+  private readonly bountyBeaconMesh: THREE.InstancedMesh;
+  private readonly waveMesh: THREE.InstancedMesh;
+  private readonly centerScratch: [number, number] = [0, 0];
+  private beaconClock = 0;
+
   private readonly disposableGeoms: THREE.BufferGeometry[] = [];
   private readonly disposableMats: THREE.Material[] = [];
 
@@ -135,8 +141,36 @@ export class DestructionVfx {
 
     this.group.add(this.ringMesh, this.flashMesh, this.streakMesh, this.dustMesh);
 
-    this.disposableGeoms.push(ringGeom, flashGeom, streakGeom, dustGeom);
-    this.disposableMats.push(ringMat, flashMat, streakMat, dustMat);
+    const beaconGeom = new THREE.CylinderGeometry(1.7, 2.4, 92, 12, 1, true);
+    beaconGeom.translate(0, 46, 0);
+    const beaconMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.bountyBeaconMesh = new THREE.InstancedMesh(beaconGeom, beaconMat, 2);
+    this.bountyBeaconMesh.frustumCulled = false;
+    this.bountyBeaconMesh.count = 0;
+
+    const waveGeom = new THREE.TorusGeometry(2.1, 0.28, 8, 18);
+    const waveMat = new THREE.MeshBasicMaterial({
+      color: 0x38f9ff,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.waveMesh = new THREE.InstancedMesh(waveGeom, waveMat, 6);
+    this.waveMesh.frustumCulled = false;
+    this.waveMesh.count = 0;
+
+    this.group.add(this.bountyBeaconMesh, this.waveMesh);
+
+    this.disposableGeoms.push(ringGeom, flashGeom, streakGeom, dustGeom, beaconGeom, waveGeom);
+    this.disposableMats.push(ringMat, flashMat, streakMat, dustMat, beaconMat, waveMat);
   }
 
   private spawnRing(
@@ -350,6 +384,48 @@ export class DestructionVfx {
             0x94a3b8
           );
         }
+      } else if (ev.type === 'explosion') {
+        this.spawnRing(ev.pos[0], ev.pos[1], ev.pos[2], 0, 1, 0, 1.0, 9.5, 0.45, 0xff4500);
+        this.spawnRing(ev.pos[0], ev.pos[1] + 0.5, ev.pos[2], 0, 1, 0, 0.6, 6.8, 0.32, 0xfacc15);
+        this.spawnFlash(ev.pos[0], ev.pos[1] + 0.4, ev.pos[2], 4.8, 0.14, 0xfef08a);
+        const plumeCount = Math.max(4, Math.round(10 * particleScale));
+        for (let d = 0; d < plumeCount; d++) {
+          const ang = (d / plumeCount) * Math.PI * 2;
+          this.spawnDust(
+            ev.pos[0] + Math.cos(ang) * 1.2,
+            ev.pos[1] + 0.6,
+            ev.pos[2] + Math.sin(ang) * 1.2,
+            Math.cos(ang) * 11,
+            4 + (d % 3) * 2.5,
+            Math.sin(ang) * 11,
+            1.9,
+            0.95,
+            d % 2 === 0 ? 0xff6b35 : 0x64748b
+          );
+        }
+      } else if (ev.type === 'hypernova') {
+        this.spawnRing(ev.pos[0], ev.pos[1] + 0.4, ev.pos[2], 0, 1, 0, 1.5, 15.5, 0.55, 0xfacc15);
+        this.spawnRing(ev.pos[0], ev.pos[1] + 1.0, ev.pos[2], 0, 1, 0, 1.0, 12.0, 0.42, 0x38f9ff);
+        this.spawnFlash(ev.pos[0], ev.pos[1] + 0.8, ev.pos[2], 6.0, 0.18, 0xffffff);
+        const burstCount = Math.max(6, Math.round(16 * particleScale));
+        for (let s = 0; s < burstCount; s++) {
+          const ang = (s / burstCount) * Math.PI * 2;
+          this.spawnStreak(
+            ev.pos[0],
+            ev.pos[1] + 0.8,
+            ev.pos[2],
+            Math.cos(ang) * 24,
+            5 + (s % 4) * 3,
+            Math.sin(ang) * 24,
+            16,
+            1.35,
+            0.45,
+            s % 2 === 0 ? 0xfacc15 : 0x38f9ff
+          );
+        }
+      } else if (ev.type === 'jackpot' || ev.type === 'bounty_collapse') {
+        this.spawnRing(ev.pos[0], ev.pos[1] + 0.4, ev.pos[2], 0, 1, 0, 1.2, 10.5, 0.5, 0xffd700);
+        this.spawnFlash(ev.pos[0], ev.pos[1] + 0.8, ev.pos[2], 3.8, 0.12, 0xfacc15);
       }
     }
 
@@ -468,6 +544,57 @@ export class DestructionVfx {
     this.syncFlashes(dt);
     this.syncStreaks(dt);
     this.syncDust(dt);
+    this.syncBountiesAndWaves(sim, dt);
+  }
+
+  private syncBountiesAndWaves(sim: Simulation, dt: number): void {
+    this.beaconClock += dt;
+    const pulse = 1 + Math.sin(this.beaconClock * 4.2) * 0.14;
+    let beaconCount = 0;
+
+    for (let i = 0; i < 2; i++) {
+      const bId = sim.state.bountyBuildings[i];
+      if (bId < 0 || sim.city.isBuildingCollapsed(bId)) continue;
+      sim.city.getBuildingCenterXZ(bId, this.centerScratch);
+      const roofY = sim.city.getBuildingRoofY(bId);
+      TMP_VEC3_A.set(this.centerScratch[0], roofY - 1.5, this.centerScratch[1]);
+      TMP_QUAT.identity();
+      TMP_VEC3_B.set(pulse, 1, pulse);
+      TMP_MAT4.compose(TMP_VEC3_A, TMP_QUAT, TMP_VEC3_B);
+      this.bountyBeaconMesh.setMatrixAt(beaconCount, TMP_MAT4);
+      TMP_COLOR.setHex(i === 0 ? 0xfacc15 : 0x38f9ff);
+      this.bountyBeaconMesh.setColorAt(beaconCount, TMP_COLOR);
+      beaconCount += 1;
+    }
+
+    this.bountyBeaconMesh.count = beaconCount;
+    if (beaconCount > 0) {
+      this.bountyBeaconMesh.instanceMatrix.needsUpdate = true;
+      if (this.bountyBeaconMesh.instanceColor) {
+        this.bountyBeaconMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    // Ranged Overdrive Shockwave Projectiles
+    let waveCount = 0;
+    for (let i = 0; i < sim.waveCapacity; i++) {
+      if (sim.waveActive[i] === 0) continue;
+      TMP_VEC3_A.set(sim.waveX[i], sim.waveY[i], sim.waveZ[i]);
+      TMP_VEC3_C.set(sim.waveDx[i], 0, sim.waveDz[i]).normalize();
+      if (TMP_VEC3_C.z < -0.999) {
+        TMP_QUAT.setFromAxisAngle(UNIT_UP, Math.PI);
+      } else {
+        TMP_QUAT.setFromUnitVectors(UNIT_FWD, TMP_VEC3_C);
+      }
+      TMP_VEC3_B.set(1.15, 1.15, 1.15);
+      TMP_MAT4.compose(TMP_VEC3_A, TMP_QUAT, TMP_VEC3_B);
+      this.waveMesh.setMatrixAt(waveCount, TMP_MAT4);
+      waveCount += 1;
+    }
+    this.waveMesh.count = waveCount;
+    if (waveCount > 0) {
+      this.waveMesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   private syncRings(dt: number): void {

@@ -81,7 +81,7 @@ body {
 }
 
 .xp-popup.collapse {
-  font-size: 26px;
+  font-size: 25px;
   color: #ffbd2e;
   text-shadow:
     0 3px 0 #9f1239,
@@ -102,22 +102,28 @@ body {
   z-index: 22;
 }
 
+.hud-left-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .hud-score-card {
   display: flex;
   flex-direction: column;
   gap: 4px;
   padding: 8px 12px;
   border-radius: 14px;
-  background: rgba(15, 23, 42, 0.72);
+  background: rgba(15, 23, 42, 0.74);
   backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.16);
-  min-width: 132px;
+  min-width: 144px;
 }
 
 .hud-score-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .hud-level-badge {
@@ -125,14 +131,22 @@ body {
   border-radius: 999px;
   background: linear-gradient(135deg, #38bdf8, #2563eb);
   color: #ffffff;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 900;
   letter-spacing: 0.04em;
 }
 
+.hud-rank-title {
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #facc15;
+}
+
 .hud-score-val {
+  margin-left: auto;
   color: #ffffff;
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 900;
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -159,6 +173,68 @@ body {
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.06em;
+}
+
+/* Tactical City Radar & Integrity Widget */
+.radar-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+#city-radar {
+  width: 96px;
+  height: 96px;
+  border-radius: 16px;
+  background: rgba(10, 17, 34, 0.78);
+  border: 2px solid rgba(56, 249, 255, 0.42);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+}
+
+.integrity-box {
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  min-width: 112px;
+}
+
+.integrity-box.visible {
+  display: flex;
+}
+
+.integrity-box.critical {
+  border-color: #ff4b3e;
+  box-shadow: 0 0 14px rgba(255, 75, 62, 0.45);
+}
+
+.integrity-text {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #e2e8f0;
+}
+
+.integrity-box.critical .integrity-text {
+  color: #ff6b6b;
+}
+
+.integrity-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.integrity-fill {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #ff4b3e, #22c55e);
+  transition: width 0.12s ease-out;
 }
 
 .hud-timer-pill {
@@ -219,18 +295,19 @@ body {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 5px;
   pointer-events: auto;
+  max-width: 44vw;
 }
 
 .hud-pill-btn {
-  padding: 7px 10px;
+  padding: 6px 9px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.25);
   background: rgba(15, 23, 42, 0.78);
   color: #f8fafc;
   font-family: inherit;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.04em;
   cursor: pointer;
@@ -256,10 +333,39 @@ body {
   color: #fca5a5;
 }
 
+/* Style Callout Toast */
+.style-callout {
+  position: fixed;
+  top: max(64px, calc(env(safe-area-inset-top) + 56px));
+  left: 50%;
+  transform: translate(-50%, -10px) scale(0.86);
+  padding: 6px 16px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(255, 75, 62, 0.92), rgba(250, 204, 21, 0.95));
+  border: 2px solid #ffffff;
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  box-shadow: 0 8px 24px rgba(255, 94, 58, 0.45);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s ease;
+  z-index: 23;
+}
+
+.style-callout.visible {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+}
+
 /* Combo Multiplier Card */
 #combo-card {
   position: fixed;
-  top: max(84px, calc(env(safe-area-inset-top) + 74px));
+  top: max(92px, calc(env(safe-area-inset-top) + 82px));
   right: max(14px, env(safe-area-inset-right));
   display: flex;
   flex-direction: column;
@@ -331,7 +437,7 @@ body {
 /* Level-Up Celebratory Banner */
 #levelup-banner {
   position: fixed;
-  top: 22%;
+  top: 24%;
   left: 50%;
   transform: translate(-50%, -20px) scale(0.88);
   padding: 12px 24px;
@@ -790,13 +896,13 @@ body {
   will-change: transform;
 }
 
-/* Ergonomic Right-Thumb Action Cluster */
+/* Ergonomic 5-Button Right-Thumb Action Arc */
 #action-cluster {
   position: fixed;
-  right: max(18px, env(safe-area-inset-right));
-  bottom: max(28px, env(safe-area-inset-bottom));
-  width: 196px;
-  height: 196px;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(26px, env(safe-area-inset-bottom));
+  width: 224px;
+  height: 224px;
   pointer-events: none;
 }
 
@@ -834,23 +940,23 @@ body {
 }
 
 .action-btn .btn-sub {
-  font-size: 9px;
+  font-size: 8px;
   font-weight: 700;
-  opacity: 0.82;
+  opacity: 0.84;
   margin-top: 3px;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
 }
 
 .btn-jump {
   right: 0;
   bottom: 0;
-  width: 84px;
-  height: 84px;
+  width: 80px;
+  height: 80px;
   background: linear-gradient(145deg, #0ea5e9, #1d4ed8);
 }
 
 .btn-jump .btn-title {
-  font-size: 14px;
+  font-size: 13px;
 }
 
 .btn-jump.charging {
@@ -885,37 +991,79 @@ body {
 }
 
 .btn-punch {
-  right: 100px;
-  bottom: 24px;
-  width: 80px;
-  height: 80px;
+  right: 92px;
+  bottom: 8px;
+  width: 74px;
+  height: 74px;
   background: linear-gradient(145deg, #ff4b3e, #e11d48);
 }
 
 .btn-punch .btn-title {
-  font-size: 14px;
+  font-size: 13px;
 }
 
-.btn-punch.air-slam {
+.btn-slam {
+  right: 76px;
+  bottom: 92px;
+  width: 64px;
+  height: 64px;
   background: linear-gradient(145deg, #f59e0b, #ea580c);
-  box-shadow: 0 0 24px rgba(251, 146, 60, 0.8);
+}
+
+.btn-slam .btn-title {
+  font-size: 12px;
+}
+
+.btn-slam.air-slam {
+  box-shadow: 0 0 24px rgba(251, 146, 60, 0.85);
 }
 
 .btn-dash {
-  right: 20px;
-  bottom: 106px;
-  width: 66px;
-  height: 66px;
+  right: 8px;
+  bottom: 94px;
+  width: 62px;
+  height: 62px;
   background: linear-gradient(145deg, #8b5cf6, #4f46e5);
 }
 
 .btn-dash .btn-title {
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .btn-dash.cooling {
   opacity: 0.48;
   filter: grayscale(0.45);
+}
+
+.btn-ult {
+  right: 148px;
+  bottom: 72px;
+  width: 62px;
+  height: 62px;
+  background: rgba(30, 41, 59, 0.82);
+  border-color: rgba(250, 204, 21, 0.4);
+  opacity: 0.72;
+}
+
+.btn-ult .btn-title {
+  font-size: 12px;
+}
+
+.btn-ult.ready {
+  opacity: 1;
+  background: linear-gradient(145deg, #facc15, #f97316);
+  color: #0f172a;
+  border-color: #ffffff;
+  box-shadow: 0 0 28px rgba(250, 204, 21, 0.9);
+  animation: pulseUrgent 0.6s ease-in-out infinite alternate;
+}
+
+.btn-ult.active {
+  opacity: 1;
+  background: linear-gradient(145deg, #38f9ff, #facc15);
+  color: #0f172a;
+  border-color: #ffffff;
+  box-shadow: 0 0 28px rgba(56, 249, 255, 0.9);
 }
 
 #controls-hint {
@@ -936,17 +1084,17 @@ body {
 
 @media (orientation: portrait) and (max-width: 760px) {
   .hud-score-card {
-    min-width: 108px;
-    padding: 6px 9px;
+    min-width: 112px;
+    padding: 6px 8px;
   }
 
   .hud-score-val {
-    font-size: 16px;
+    font-size: 15px;
   }
 
   .hud-timer-pill {
-    padding: 6px 11px;
-    font-size: 14px;
+    padding: 6px 10px;
+    font-size: 13px;
   }
 
   .hud-pill-btn {
@@ -954,34 +1102,53 @@ body {
     font-size: 9px;
   }
 
+  #city-radar {
+    width: 76px;
+    height: 76px;
+  }
+
   .summary-grid {
     grid-template-columns: repeat(2, 1fr);
   }
 
   #action-cluster {
-    right: max(14px, env(safe-area-inset-right));
-    bottom: max(36px, env(safe-area-inset-bottom));
-    width: 178px;
-    height: 178px;
+    right: max(10px, env(safe-area-inset-right));
+    bottom: max(30px, env(safe-area-inset-bottom));
+    width: 204px;
+    height: 204px;
   }
 
   .btn-jump {
-    width: 78px;
-    height: 78px;
-  }
-
-  .btn-punch {
-    right: 90px;
-    bottom: 20px;
     width: 74px;
     height: 74px;
   }
 
+  .btn-punch {
+    right: 84px;
+    bottom: 6px;
+    width: 68px;
+    height: 68px;
+  }
+
+  .btn-slam {
+    right: 70px;
+    bottom: 84px;
+    width: 58px;
+    height: 58px;
+  }
+
   .btn-dash {
-    right: 16px;
-    bottom: 96px;
-    width: 62px;
-    height: 62px;
+    right: 6px;
+    bottom: 86px;
+    width: 56px;
+    height: 56px;
+  }
+
+  .btn-ult {
+    right: 136px;
+    bottom: 68px;
+    width: 56px;
+    height: 56px;
   }
 
   #controls-hint,

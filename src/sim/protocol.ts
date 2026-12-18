@@ -42,7 +42,19 @@ export type DashCmd = {
   dir: Vec3Tuple;
 };
 
-export type PlayerCommand = MoveCmd | JumpCmd | PunchCmd | WallKickCmd | DashCmd;
+export type OverdriveCmd = {
+  type: 'overdrive';
+  tick: number;
+  actorId: string;
+};
+
+export type PlayerCommand =
+  | MoveCmd
+  | JumpCmd
+  | PunchCmd
+  | WallKickCmd
+  | DashCmd
+  | OverdriveCmd;
 
 export type DamageType = 'punch' | 'slam' | 'wallkick' | 'collapse';
 
@@ -64,7 +76,12 @@ export type HeroActionEvent = {
     | 'dash'
     | 'wallkick'
     | 'level_up'
-    | 'building_collapse';
+    | 'building_collapse'
+    | 'explosion'
+    | 'hypernova'
+    | 'bounty_collapse'
+    | 'jackpot'
+    | 'car_bowling';
   tick: number;
   actorId: string;
   pos: Vec3Tuple;

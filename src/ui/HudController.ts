@@ -1,5 +1,6 @@
 import type { ApiClient, LeaderboardEntry, PlayerProfile } from '../net/ApiClient';
 import type { GameRenderer, ProjectedScreenPos } from '../render/GameRenderer';
+import { ARENA_HALF_EXTENT } from '../shared/constants';
 import { CellKind } from '../sim/CityTypes';
 import type { Simulation } from '../sim/Simulation';
 import { getComboMultiplier, xpForLevel } from '../sim/progression';
@@ -22,6 +23,7 @@ export interface HudCallbacks {
   onToggleMode: () => void;
   onNewCity: () => void;
   onToggleMute: () => boolean;
+  onToggleMusic: () => boolean;
   onPlayAgain: () => void;
   onPlaySeed: (seed: number) => void;
   onSwitchToSandbox: () => void;
@@ -41,12 +43,21 @@ function formatSeedHex(seed: number): string {
   return `#${(seed >>> 0).toString(16).toUpperCase().slice(0, 6)}`;
 }
 
+function getCareerTitle(level: number): string {
+  if (level >= 15) return 'OMEGA';
+  if (level >= 10) return 'CATACLYSM';
+  if (level >= 6) return 'TITAN';
+  if (level >= 3) return 'VANGUARD';
+  return 'ROOKIE';
+}
+
 export class HudController {
   private readonly api: ApiClient;
   private readonly callbacks: HudCallbacks;
 
   private readonly scoreValueEl: HTMLElement;
   private readonly levelBadgeEl: HTMLElement;
+  private readonly rankTitleEl: HTMLElement;
   private readonly xpFillEl: HTMLElement;
   private readonly buildingsCountEl: HTMLElement;
   private readonly timerPillEl: HTMLElement;
@@ -56,7 +67,15 @@ export class HudController {
   private readonly btnModeEl: HTMLButtonElement;
   private readonly btnNewCityEl: HTMLButtonElement;
   private readonly btnLeaderboardEl: HTMLButtonElement;
+  private readonly btnMusicEl: HTMLButtonElement;
   private readonly btnMuteEl: HTMLButtonElement;
+
+  private readonly radarCanvas: HTMLCanvasElement;
+  private readonly radarCtx: CanvasRenderingContext2D | null;
+  private readonly integrityBoxEl: HTMLElement;
+  private readonly integrityTextEl: HTMLElement;
+  private readonly integrityFillEl: HTMLElement;
+  private readonly styleCalloutEl: HTMLElement;
 
   private readonly comboCardEl: HTMLElement;
   private readonly comboMultEl: HTMLElement;
@@ -66,7 +85,6 @@ export class HudController {
   private readonly levelUpBannerEl: HTMLElement;
   private readonly levelUpTitleEl: HTMLElement;
 
-  // Modal & Persistence Refs
   private readonly modalEl: HTMLElement;
   private readonly tabSummaryEl: HTMLButtonElement;
   private readonly tabLeaderboardEl: HTMLButtonElement;
@@ -92,6 +110,7 @@ export class HudController {
   private readonly popupSlots: PopupSlot[] = [];
   private popupCursor = 0;
   private readonly projScratch: ProjectedScreenPos = { x: 0, y: 0, visible: false };
+  private readonly centerScratch: [number, number] = [0, 0];
 
   private lastScore = -1;
   private lastLevel = -1;
@@ -102,19 +121,29 @@ export class HudController {
   private lastMode: RunMode | null = null;
   private lastCombo = -1;
   private lastRunFinished = false;
+  private lastIntegrityPct = -1;
+  private lastIntegrityVisible = false;
 
   private prevXpSnapshot = 0;
   private levelUpBannerTimer = 0;
   private timeBonusTimer = 0;
+  private styleCalloutTimer = 0;
+  private radarFrameCounter = 0;
   private modalOpen = false;
   private currentRunSubmitted = false;
 
-  constructor(api: ApiClient, callbacks: HudCallbacks, initialMuted: boolean) {
+  constructor(
+    api: ApiClient,
+    callbacks: HudCallbacks,
+    initialMuted: boolean,
+    initialMusicMuted: boolean
+  ) {
     this.api = api;
     this.callbacks = callbacks;
 
     this.scoreValueEl = this.req('hud-score');
     this.levelBadgeEl = this.req('hud-level');
+    this.rankTitleEl = this.req('hud-rank-title');
     this.xpFillEl = this.req('hud-xp-fill');
     this.buildingsCountEl = this.req('hud-buildings');
     this.timerPillEl = this.req('hud-timer-pill');
@@ -124,7 +153,15 @@ export class HudController {
     this.btnModeEl = this.req('btn-mode') as HTMLButtonElement;
     this.btnNewCityEl = this.req('btn-new-city') as HTMLButtonElement;
     this.btnLeaderboardEl = this.req('btn-leaderboard') as HTMLButtonElement;
+    this.btnMusicEl = this.req('btn-music') as HTMLButtonElement;
     this.btnMuteEl = this.req('btn-mute') as HTMLButtonElement;
+
+    this.radarCanvas = this.req('city-radar') as HTMLCanvasElement;
+    this.radarCtx = this.radarCanvas.getContext('2d');
+    this.integrityBoxEl = this.req('integrity-box');
+    this.integrityTextEl = this.req('integrity-text');
+    this.integrityFillEl = this.req('integrity-fill');
+    this.styleCalloutEl = this.req('style-callout');
 
     this.comboCardEl = this.req('combo-card');
     this.comboMultEl = this.req('combo-mult');
@@ -176,6 +213,7 @@ export class HudController {
     this.handleInputEl.value = this.api.getHandle();
     this.updateCareerDisplay(this.api.getCachedProfile());
     this.syncMuteButton(initialMuted);
+    this.syncMusicButton(initialMusicMuted);
 
     const bindBtn = (el: HTMLElement, fn: () => void) => {
       el.addEventListener('pointerdown', (e) => {
@@ -192,9 +230,11 @@ export class HudController {
     bindBtn(this.btnLeaderboardEl, () => {
       this.openModal('leaderboard', this.callbacks.getLatestSim());
     });
+    bindBtn(this.btnMusicEl, () => {
+      this.syncMusicButton(callbacks.onToggleMusic());
+    });
     bindBtn(this.btnMuteEl, () => {
-      const nextMuted = callbacks.onToggleMute();
-      this.syncMuteButton(nextMuted);
+      this.syncMuteButton(callbacks.onToggleMute());
     });
 
     bindBtn(this.tabSummaryEl, () => this.switchTab('summary'));
@@ -244,18 +284,30 @@ export class HudController {
   }
 
   private syncMuteButton(muted: boolean): void {
-    this.btnMuteEl.textContent = muted ? 'MUTED' : 'SOUND';
+    this.btnMuteEl.textContent = muted ? 'SFX OFF' : 'SFX';
     this.btnMuteEl.classList.toggle('is-muted', muted);
   }
 
+  private syncMusicButton(muted: boolean): void {
+    this.btnMusicEl.textContent = muted ? 'MUS OFF' : 'MUSIC';
+    this.btnMusicEl.classList.toggle('is-muted', muted);
+  }
+
   private updateCareerDisplay(profile: PlayerProfile): void {
-    this.careerStatsEl.textContent = `CAREER LV.${profile.level} · ${profile.total_xp.toLocaleString()} XP · BEST ${profile.best_score.toLocaleString()}`;
+    this.rankTitleEl.textContent = getCareerTitle(profile.level);
+    this.careerStatsEl.textContent = `CAREER ${getCareerTitle(profile.level)} (LV.${profile.level}) · ${profile.total_xp.toLocaleString()} XP · BEST ${profile.best_score.toLocaleString()}`;
   }
 
   async refreshCareerProfile(): Promise<void> {
     const { profile } = await this.api.loadProfile();
     this.handleInputEl.value = profile.handle || this.api.getHandle();
     this.updateCareerDisplay(profile);
+  }
+
+  private showStyleCallout(text: string): void {
+    this.styleCalloutEl.textContent = text;
+    this.styleCalloutEl.classList.add('visible');
+    this.styleCalloutTimer = 1.6;
   }
 
   private switchTab(tab: 'summary' | 'leaderboard'): void {
@@ -389,8 +441,7 @@ export class HudController {
 
   private createLeaderboardRow(entry: LeaderboardEntry, rank: number): HTMLDivElement {
     const row = document.createElement('div');
-    row.className =
-      entry.player_id === this.api.playerId ? 'lb-row is-me' : 'lb-row';
+    row.className = entry.player_id === this.api.playerId ? 'lb-row is-me' : 'lb-row';
 
     const rankEl = document.createElement('div');
     rankEl.className = 'lb-rank';
@@ -436,12 +487,17 @@ export class HudController {
     this.lastBuildings = -1;
     this.lastCombo = -1;
     this.lastRunFinished = false;
+    this.lastIntegrityPct = -1;
+    this.lastIntegrityVisible = false;
     this.currentRunSubmitted = false;
     this.summaryRankPillEl.textContent = 'READY TO SMASH';
     this.summaryRankPillEl.classList.remove('is-best');
     this.closeModal();
     this.levelUpBannerEl.classList.remove('visible');
+    this.styleCalloutEl.classList.remove('visible');
+    this.integrityBoxEl.classList.remove('visible');
     this.levelUpBannerTimer = 0;
+    this.styleCalloutTimer = 0;
     for (let i = 0; i < this.popupSlots.length; i++) {
       this.popupSlots[i].active = false;
       this.popupSlots[i].el.style.opacity = '0';
@@ -469,23 +525,117 @@ export class HudController {
     slot.el.className = `xp-popup ${variant}`;
   }
 
+  private drawRadar(sim: Simulation, cameraYaw: number): void {
+    const ctx = this.radarCtx;
+    if (!ctx) return;
+
+    const size = 96;
+    const half = size * 0.5;
+    const scale = (half - 6) / ARENA_HALF_EXTENT;
+
+    ctx.clearRect(0, 0, size, size);
+
+    // Subtle grid crosshairs
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(half, 0);
+    ctx.lineTo(half, size);
+    ctx.moveTo(0, half);
+    ctx.lineTo(size, half);
+    ctx.stroke();
+
+    // Buildings
+    const bCount = sim.city.buildings.length;
+    const b0 = sim.state.bountyBuildings[0];
+    const b1 = sim.state.bountyBuildings[1];
+
+    for (let b = 0; b < bCount; b++) {
+      if (sim.city.isBuildingCollapsed(b)) continue;
+      sim.city.getBuildingCenterXZ(b, this.centerScratch);
+      const rx = half + this.centerScratch[0] * scale;
+      const rz = half + this.centerScratch[1] * scale;
+      const meta = sim.city.buildings[b];
+      const rw = Math.max(3, meta.gridW * 3 * scale);
+      const rd = Math.max(3, meta.gridD * 3 * scale);
+
+      if (b === b0 || b === b1) {
+        ctx.fillStyle = b === b0 ? '#facc15' : '#38f9ff';
+        ctx.fillRect(rx - rw * 0.5, rz - rd * 0.5, rw, rd);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(rx - rw * 0.5 - 1, rz - rd * 0.5 - 1, rw + 2, rd + 2);
+      } else {
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+        ctx.fillRect(rx - rw * 0.5, rz - rd * 0.5, rw, rd);
+      }
+    }
+
+    // Golden Vault Trucks
+    for (let i = 0; i < sim.traffic.capacity; i++) {
+      if (sim.traffic.active[i] === 0 || sim.traffic.isGoldTruck[i] === 0) continue;
+      const gx = half + sim.traffic.posX[i] * scale;
+      const gz = half + sim.traffic.posZ[i] * scale;
+      ctx.fillStyle = '#ffd700';
+      ctx.beginPath();
+      ctx.arc(gx, gz, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Hero dot & camera view direction
+    const p = sim.state.player;
+    const hx = half + p.pos[0] * scale;
+    const hz = half + p.pos[2] * scale;
+
+    ctx.fillStyle = 'rgba(56, 249, 255, 0.25)';
+    ctx.beginPath();
+    ctx.moveTo(hx, hz);
+    const lookAngle = Math.atan2(-Math.cos(cameraYaw), -Math.sin(cameraYaw));
+    ctx.arc(hx, hz, 14, lookAngle - 0.4, lookAngle + 0.4);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#ff4b3e';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(hx, hz, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
   update(
     sim: Simulation,
     renderer: GameRenderer,
+    cameraYaw: number,
     destructionEvents: readonly DestructionEvent[],
     actionEvents: readonly HeroActionEvent[],
     dt: number
   ): void {
     const p = sim.state.player;
 
-    // 1. Floating XP popups from events & XP delta
     const xpDelta = p.xp - this.prevXpSnapshot;
     this.prevXpSnapshot = p.xp;
 
     let sawCollapse = false;
     for (let i = 0; i < actionEvents.length; i++) {
       const ev = actionEvents[i];
-      if (ev.type === 'building_collapse') {
+      if (ev.type === 'bounty_collapse') {
+        sawCollapse = true;
+        this.spawnPopup(
+          `+1,500 XP BOUNTY!${sim.state.mode === 'blitz' ? ' +12s' : ''}`,
+          ev.pos[0],
+          ev.pos[1] + 3.5,
+          ev.pos[2],
+          'collapse'
+        );
+        this.showStyleCallout('BOUNTY TOWER DEMOLISHED! +12s');
+        if (sim.state.mode === 'blitz') {
+          this.timeBonusTimer = 1.6;
+          this.timeBonusEl.textContent = '+20s!';
+          this.timeBonusEl.classList.add('visible');
+        }
+      } else if (ev.type === 'building_collapse') {
         sawCollapse = true;
         this.spawnPopup(
           `+${ev.power * 500} XP COLLAPSE!${sim.state.mode === 'blitz' ? ' +8s' : ''}`,
@@ -499,6 +649,16 @@ export class HudController {
           this.timeBonusEl.textContent = `+${ev.power * 8}s`;
           this.timeBonusEl.classList.add('visible');
         }
+      } else if (ev.type === 'hypernova') {
+        this.showStyleCallout('HYPERNOVA OVERDRIVE!');
+        this.spawnPopup('HYPERNOVA!', ev.pos[0], ev.pos[1] + 2, ev.pos[2], 'collapse');
+      } else if (ev.type === 'jackpot') {
+        this.showStyleCallout('VAULT TRUCK JACKPOT! +750 XP');
+        this.spawnPopup('+750 XP JACKPOT!', ev.pos[0], ev.pos[1] + 1.6, ev.pos[2], 'gold');
+      } else if (ev.type === 'explosion') {
+        this.showStyleCallout('GENERATOR DETONATION!');
+      } else if (ev.type === 'car_bowling') {
+        this.showStyleCallout('CAR BOWLING STRIKE!');
       } else if (ev.type === 'level_up') {
         this.levelUpTitleEl.textContent = `LEVEL ${Math.round(ev.power)} HERO UPGRADE!`;
         this.levelUpBannerEl.classList.add('visible');
@@ -537,7 +697,6 @@ export class HudController {
       }
     }
 
-    // Step & project floating popups
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     for (let i = 0; i < this.popupSlots.length; i++) {
@@ -565,7 +724,7 @@ export class HudController {
       slot.el.style.opacity = `${alpha.toFixed(2)}`;
     }
 
-    // 2. Score / Level / XP bar
+    // Score / Level / XP bar
     if (p.score !== this.lastScore) {
       this.lastScore = p.score;
       this.scoreValueEl.textContent = p.score.toLocaleString();
@@ -592,7 +751,29 @@ export class HudController {
       this.buildingsCountEl.textContent = `${p.buildingsCollapsed} COLLAPSED`;
     }
 
-    // 3. Mode & Timer Pill
+    // Building Integrity Bar
+    const intPct = Math.max(0, Math.min(100, Math.round(sim.state.nearestBuildingIntegrity * 100)));
+    const intVisible = sim.state.nearestBuildingId >= 0 && intPct < 99 && intPct > 0;
+    if (intVisible !== this.lastIntegrityVisible) {
+      this.lastIntegrityVisible = intVisible;
+      this.integrityBoxEl.classList.toggle('visible', intVisible);
+    }
+    if (intVisible && intPct !== this.lastIntegrityPct) {
+      this.lastIntegrityPct = intPct;
+      const critical = intPct <= 55;
+      this.integrityBoxEl.classList.toggle('critical', critical);
+      this.integrityTextEl.textContent = critical
+        ? `TOWER ${intPct}% CRITICAL!`
+        : `TOWER ${intPct}%`;
+      this.integrityFillEl.style.width = `${intPct}%`;
+    }
+
+    // Tactical Radar (~15Hz)
+    this.radarFrameCounter += 1;
+    if (this.radarFrameCounter % 4 === 0) {
+      this.drawRadar(sim, cameraYaw);
+    }
+
     if (sim.state.mode !== this.lastMode) {
       this.lastMode = sim.state.mode;
       this.btnModeEl.textContent = sim.state.mode === 'blitz' ? 'BLITZ' : 'SANDBOX';
@@ -620,7 +801,13 @@ export class HudController {
       }
     }
 
-    // 4. Combo Multiplier Widget
+    if (this.styleCalloutTimer > 0) {
+      this.styleCalloutTimer = Math.max(0, this.styleCalloutTimer - dt);
+      if (this.styleCalloutTimer === 0) {
+        this.styleCalloutEl.classList.remove('visible');
+      }
+    }
+
     if (p.combo !== this.lastCombo) {
       this.lastCombo = p.combo;
       const visible = p.combo >= 2;
@@ -638,7 +825,6 @@ export class HudController {
       this.comboFillEl.style.width = `${pct.toFixed(1)}%`;
     }
 
-    // 5. Level-Up Toast Banner
     if (this.levelUpBannerTimer > 0) {
       this.levelUpBannerTimer = Math.max(0, this.levelUpBannerTimer - dt);
       if (this.levelUpBannerTimer === 0) {
@@ -646,7 +832,6 @@ export class HudController {
       }
     }
 
-    // 6. Auto-open Summary & submit score when Blitz timer finishes
     if (sim.state.runFinished !== this.lastRunFinished) {
       this.lastRunFinished = sim.state.runFinished;
       if (sim.state.runFinished) {

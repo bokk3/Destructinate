@@ -11,10 +11,11 @@ export const CellKind = {
   Hydrant: 9,
   Bench: 10,
   Tree: 11,
+  Generator: 12,
 } as const;
 
 export type CellKindValue = (typeof CellKind)[keyof typeof CellKind];
-export const CELL_KIND_COUNT = 12;
+export const CELL_KIND_COUNT = 13;
 
 export const DebrisVisualKind = {
   SolidChunk: 0,

@@ -3,6 +3,7 @@ import { MAX_ACTIVE_DEBRIS } from '../shared/constants';
 import { CELL_KIND_COUNT, CellKind, DebrisVisualKind, type CellKindValue } from '../sim/CityTypes';
 import type { CityWorld } from '../sim/CityWorld';
 import type { DebrisPool } from '../sim/DebrisPool';
+import { MAX_TRAFFIC, type TrafficSystem } from '../sim/TrafficSystem';
 import { CellDamageState } from '../sim/types';
 import { createCellGeometries, createDebrisGeometries } from './CityGeometries';
 import { TMP_COLOR, TMP_EULER, TMP_MAT4, TMP_QUAT, TMP_VEC3_A, TMP_VEC3_B } from './scratch';
@@ -14,7 +15,8 @@ function usesFixedVertexPalette(kind: CellKindValue): boolean {
     kind === CellKind.Lamppost ||
     kind === CellKind.Hydrant ||
     kind === CellKind.Bench ||
-    kind === CellKind.Tree
+    kind === CellKind.Tree ||
+    kind === CellKind.Generator
   );
 }
 
@@ -30,6 +32,7 @@ export class CityRenderer {
   private readonly solidDebrisMesh: THREE.InstancedMesh;
   private readonly glassDebrisMesh: THREE.InstancedMesh;
   private readonly carDebrisMesh: THREE.InstancedMesh;
+  private readonly trafficMesh: THREE.InstancedMesh;
 
   private readonly disposableGeoms: THREE.BufferGeometry[] = [];
   private readonly disposableMats: THREE.Material[] = [];
@@ -84,7 +87,20 @@ export class CityRenderer {
     this.carDebrisMesh.frustumCulled = false;
     this.carDebrisMesh.count = 0;
 
-    this.group.add(this.solidDebrisMesh, this.glassDebrisMesh, this.carDebrisMesh);
+    this.trafficMesh = new THREE.InstancedMesh(
+      debrisGeoms.carBody,
+      carDebrisMat,
+      MAX_TRAFFIC
+    );
+    this.trafficMesh.frustumCulled = false;
+    this.trafficMesh.count = 0;
+
+    this.group.add(
+      this.solidDebrisMesh,
+      this.glassDebrisMesh,
+      this.carDebrisMesh,
+      this.trafficMesh
+    );
   }
 
   private buildStaticSidewalks(city: CityWorld): void {
@@ -206,10 +222,10 @@ export class CityRenderer {
   }
 
   /**
-   * Synchronizes only dirty city cells and active debris slots.
+   * Synchronizes only dirty city cells, active debris slots, and live street traffic.
    * Zero per-frame heap allocations.
    */
-  sync(city: CityWorld, debris: DebrisPool): void {
+  sync(city: CityWorld, debris: DebrisPool, traffic: TrafficSystem): void {
     const dirtyCount = city.dirtyCount;
     if (dirtyCount > 0) {
       this.kindDirtyMatrix.fill(0);
@@ -324,6 +340,35 @@ export class CityRenderer {
       this.carDebrisMesh.instanceMatrix.needsUpdate = true;
       if (this.carDebrisMesh.instanceColor) {
         this.carDebrisMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    // Sync moving avenue traffic & Golden Vault Trucks
+    let trafficCount = 0;
+    for (let i = 0; i < traffic.capacity; i++) {
+      if (traffic.active[i] === 0) continue;
+
+      const isGold = traffic.isGoldTruck[i] === 1;
+      TMP_VEC3_A.set(traffic.posX[i], traffic.posY[i], traffic.posZ[i]);
+      TMP_EULER.set(0, traffic.rotY[i], 0);
+      TMP_QUAT.setFromEuler(TMP_EULER);
+      if (isGold) {
+        TMP_VEC3_B.set(1.32, 1.42, 1.25);
+      } else {
+        TMP_VEC3_B.set(1, 1, 1);
+      }
+      TMP_MAT4.compose(TMP_VEC3_A, TMP_QUAT, TMP_VEC3_B);
+      this.trafficMesh.setMatrixAt(trafficCount, TMP_MAT4);
+      TMP_COLOR.setHex(traffic.colorHex[i]);
+      this.trafficMesh.setColorAt(trafficCount, TMP_COLOR);
+      trafficCount += 1;
+    }
+
+    this.trafficMesh.count = trafficCount;
+    if (trafficCount > 0) {
+      this.trafficMesh.instanceMatrix.needsUpdate = true;
+      if (this.trafficMesh.instanceColor) {
+        this.trafficMesh.instanceColor.needsUpdate = true;
       }
     }
   }

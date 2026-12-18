@@ -20,15 +20,29 @@
 
       <!-- Top Arcade HUD -->
       <header id="hud-top">
-        <div class="hud-score-card">
-          <div class="hud-score-row">
-            <span id="hud-level" class="hud-level-badge">LV.1</span>
-            <span id="hud-score" class="hud-score-val">0</span>
+        <div class="hud-left-col">
+          <div class="hud-score-card">
+            <div class="hud-score-row">
+              <span id="hud-level" class="hud-level-badge">LV.1</span>
+              <span id="hud-rank-title" class="hud-rank-title">ROOKIE</span>
+              <span id="hud-score" class="hud-score-val">0</span>
+            </div>
+            <div class="hud-xp-track">
+              <div id="hud-xp-fill" class="hud-xp-fill"></div>
+            </div>
+            <div id="hud-buildings" class="hud-sub-stat">0 COLLAPSED</div>
           </div>
-          <div class="hud-xp-track">
-            <div id="hud-xp-fill" class="hud-xp-fill"></div>
+
+          <!-- Tactical City Radar & Building Integrity -->
+          <div class="radar-row">
+            <canvas id="city-radar" width="96" height="96" aria-label="City Radar"></canvas>
+            <div id="integrity-box" class="integrity-box">
+              <div id="integrity-text" class="integrity-text">TOWER 100%</div>
+              <div class="integrity-track">
+                <div id="integrity-fill" class="integrity-fill"></div>
+              </div>
+            </div>
           </div>
-          <div id="hud-buildings" class="hud-sub-stat">0 COLLAPSED</div>
         </div>
 
         <div id="hud-timer-pill" class="hud-timer-pill">
@@ -42,9 +56,13 @@
           <button id="btn-leaderboard" class="hud-pill-btn hud-trophy-btn" type="button">
             TOP 25
           </button>
-          <button id="btn-mute" class="hud-pill-btn" type="button">SOUND</button>
+          <button id="btn-music" class="hud-pill-btn" type="button">MUSIC</button>
+          <button id="btn-mute" class="hud-pill-btn" type="button">SFX</button>
         </div>
       </header>
+
+      <!-- Dynamic Style Callout Toast -->
+      <div id="style-callout" class="style-callout" aria-live="polite">HYPERNOVA OVERDRIVE!</div>
 
       <!-- Combo Multiplier Card -->
       <div id="combo-card" aria-live="polite">
@@ -156,13 +174,23 @@
         </div>
 
         <div id="action-cluster">
+          <button id="btn-ult" class="action-btn btn-ult" type="button" aria-label="Hypernova Ultimate">
+            <span class="btn-title">ULT</span>
+            <span id="btn-ult-pct" class="btn-sub">0%</span>
+          </button>
+
           <button id="btn-dash" class="action-btn btn-dash" type="button" aria-label="Dash">
             <span class="btn-title">DASH</span>
             <span class="btn-sub">SHIFT</span>
           </button>
 
-          <button id="btn-punch" class="action-btn btn-punch" type="button" aria-label="Punch or Slam">
-            <span id="btn-punch-label" class="btn-title">PUNCH</span>
+          <button id="btn-slam" class="action-btn btn-slam" type="button" aria-label="Slam or Stomp">
+            <span id="btn-slam-label" class="btn-title">STOMP</span>
+            <span class="btn-sub">R-CLICK</span>
+          </button>
+
+          <button id="btn-punch" class="action-btn btn-punch" type="button" aria-label="Punch">
+            <span class="btn-title">PUNCH</span>
             <span class="btn-sub">CLICK</span>
           </button>
 
@@ -178,7 +206,7 @@
       </div>
 
       <div id="controls-hint">
-        WASD: Move · Space (Hold=Super / Wall=Kick) · Shift: Dash · Click: Punch / Air Slam
+        WASD: Move · Space (Hold=Super / Wall=Kick) · Click/F: 3-Hit Punch · R-Click/C: Slam · Shift: Dash · Q: Hypernova
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

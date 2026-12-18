@@ -46,8 +46,12 @@ function computeHitStopMs(
 ): number {
   for (let i = 0; i < actionEvents.length; i++) {
     const ev = actionEvents[i];
+    if (ev.type === 'hypernova') return 62;
+    if (ev.type === 'bounty_collapse') return 60;
     if (ev.type === 'building_collapse') return 58;
+    if (ev.type === 'explosion') return 52;
     if (ev.type === 'slam' && ev.power >= 0.9) return 50;
+    if (ev.type === 'jackpot') return 42;
   }
 
   for (let i = 0; i < destructionEvents.length; i++) {
@@ -87,11 +91,13 @@ function main(): void {
     btnJumpLabel: getRequiredElement<HTMLElement>('btn-jump-label'),
     jumpChargeCircle: getRequiredElement<SVGCircleElement>('jump-charge-circle'),
     btnPunch: getRequiredElement<HTMLButtonElement>('btn-punch'),
-    btnPunchLabel: getRequiredElement<HTMLElement>('btn-punch-label'),
+    btnSlam: getRequiredElement<HTMLButtonElement>('btn-slam'),
+    btnSlamLabel: getRequiredElement<HTMLElement>('btn-slam-label'),
     btnDash: getRequiredElement<HTMLButtonElement>('btn-dash'),
+    btnUlt: getRequiredElement<HTMLButtonElement>('btn-ult'),
+    btnUltPct: getRequiredElement<HTMLElement>('btn-ult-pct'),
   });
 
-  // Pre-allocated command and event buffers (zero per-frame heap allocations)
   const tickCommands: PlayerCommand[] = [];
   const frameDestructionEvents: DestructionEvent[] = [];
   const frameActionEvents: HeroActionEvent[] = [];
@@ -129,6 +135,10 @@ function main(): void {
         sound.unlock();
         return sound.toggleMute();
       },
+      onToggleMusic: () => {
+        sound.unlock();
+        return sound.toggleMusic();
+      },
       onPlayAgain: () => {
         startNewRun('blitz', makeFreshSeed());
       },
@@ -144,7 +154,8 @@ function main(): void {
       getCurrentRunId: () => currentRunId,
       getLatestSim: () => sim,
     },
-    sound.isMuted()
+    sound.isMuted(),
+    sound.isMusicMuted()
   );
 
   void hud.refreshCareerProfile();
@@ -201,11 +212,18 @@ function main(): void {
 
     const p = sim.state.player;
     const speed3d = Math.hypot(p.vel[0], p.vel[1], p.vel[2]);
-    sound.updateFrame(speed3d, p.jumpCharge, p.grounded);
+    sound.updateFrame(speed3d, p.jumpCharge, p.grounded, p.combo, p.overdriveTimer > 0);
     sound.processEvents(sim, frameDestructionEvents, frameActionEvents);
 
     input.syncHud(p);
-    hud.update(sim, renderer, frameDestructionEvents, frameActionEvents, rawDtSec);
+    hud.update(
+      sim,
+      renderer,
+      input.cameraYaw,
+      frameDestructionEvents,
+      frameActionEvents,
+      rawDtSec
+    );
 
     const alpha = hitStopMs > 0 ? 1.0 : accumulator / FIXED_DT;
     renderer.render(

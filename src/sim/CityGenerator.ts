@@ -635,6 +635,49 @@ function buildModularBuilding(
       )
     );
   }
+
+  // Volatile High-Voltage Power Generators adjacent to corner pillars (chain-explosion weak points)
+  cells.push(
+    makeCell(
+      CellKind.Generator,
+      buildingId,
+      0,
+      0,
+      0,
+      originX,
+      SIDEWALK_HEIGHT + 0.72,
+      originZ - halfCell - 0.78,
+      0.72,
+      0.72,
+      0.72,
+      0,
+      0xff3b30,
+      1,
+      160
+    )
+  );
+
+  if (gridW >= 5 || rng.next() < 0.45) {
+    cells.push(
+      makeCell(
+        CellKind.Generator,
+        buildingId,
+        0,
+        gridW - 1,
+        gridD - 1,
+        originX + (gridW - 1) * CELL_SIZE,
+        SIDEWALK_HEIGHT + 0.72,
+        originZ + (gridD - 1) * CELL_SIZE + halfCell + 0.78,
+        0.72,
+        0.72,
+        0.72,
+        Math.PI,
+        0xff3b30,
+        1,
+        160
+      )
+    );
+  }
 }
 
 function addBlockStreetProps(

@@ -1,4 +1,4 @@
-import { BLOCK_PITCH, CITY_GRID_RADIUS } from '../shared/constants';
+import { BLOCK_PITCH, CELL_SIZE, CITY_GRID_RADIUS, SIDEWALK_HEIGHT } from '../shared/constants';
 import { generateCity } from './CityGenerator';
 import {
   CELL_KIND_COUNT,
@@ -10,7 +10,7 @@ import {
 } from './CityTypes';
 import type { DebrisPool } from './DebrisPool';
 import type { Mulberry32 } from './prng';
-import type { DamageType, DestructionEvent } from './protocol';
+import type { DamageType, DestructionEvent, HeroActionEvent } from './protocol';
 import { CellDamageState, type Vec3Tuple } from './types';
 
 const HASH_BUCKET_SIZE = 4.0;
@@ -84,6 +84,12 @@ export class CityWorld {
   private readonly collapseDueTick: Int32Array;
   private readonly collapseQueued: Uint8Array;
   private collapseCount = 0;
+
+  // Non-recursive pending Generator chain-explosion queue
+  private readonly pendingExpX = new Float32Array(64);
+  private readonly pendingExpY = new Float32Array(64);
+  private readonly pendingExpZ = new Float32Array(64);
+  private pendingExpCount = 0;
 
   shatteredCount = 0;
   collapsedBuildingsCount = 0;
@@ -516,8 +522,103 @@ export class CityWorld {
       false
     );
 
+    if (this.kind[cellId] === CellKind.Generator && this.pendingExpCount < 64) {
+      const idx = this.pendingExpCount++;
+      this.pendingExpX[idx] = this.cx[cellId];
+      this.pendingExpY[idx] = this.cy[cellId];
+      this.pendingExpZ[idx] = this.cz[cellId];
+    }
+
     this.checkBuildingIntegrity(cellId, tick);
     return this.xpValue[cellId];
+  }
+
+  flushExplosions(
+    actorId: string,
+    tick: number,
+    eventsOut: DestructionEvent[],
+    actionEventsOut: HeroActionEvent[],
+    debrisPool: DebrisPool,
+    rng: Mulberry32,
+    scratchIds: Int32Array
+  ): { xpEarned: number; count: number; hitCount: number } {
+    if (this.pendingExpCount === 0) {
+      return { xpEarned: 0, count: 0, hitCount: 0 };
+    }
+
+    let xpEarned = 0;
+    let hitCount = 0;
+    let idx = 0;
+    const posScratch: Vec3Tuple = [0, 0, 0];
+
+    // Iteratively drains queue so secondary generators hit by blasts also detonate cleanly
+    while (idx < this.pendingExpCount) {
+      posScratch[0] = this.pendingExpX[idx];
+      posScratch[1] = this.pendingExpY[idx];
+      posScratch[2] = this.pendingExpZ[idx];
+      idx += 1;
+
+      const res = this.applyRadialDamage(
+        posScratch,
+        7.8,
+        3,
+        34,
+        actorId,
+        'slam',
+        tick,
+        eventsOut,
+        debrisPool,
+        rng,
+        scratchIds
+      );
+      xpEarned += res.xpEarned;
+      hitCount += res.hitCount;
+
+      actionEventsOut.push({
+        type: 'explosion',
+        tick,
+        actorId,
+        pos: [posScratch[0], posScratch[1], posScratch[2]],
+        power: 1,
+      });
+    }
+
+    const total = this.pendingExpCount;
+    this.pendingExpCount = 0;
+    return { xpEarned, count: total, hitCount };
+  }
+
+  isBuildingCollapsed(b: number): boolean {
+    if (b < 0 || b >= this.buildingCount) return true;
+    return this.buildingCollapsed[b] === 1;
+  }
+
+  getBuildingCenterXZ(b: number, out: [number, number]): void {
+    const meta = this.buildings[b];
+    out[0] = meta.originX + (meta.gridW - 1) * CELL_SIZE * 0.5;
+    out[1] = meta.originZ + (meta.gridD - 1) * CELL_SIZE * 0.5;
+  }
+
+  getBuildingRoofY(b: number): number {
+    return SIDEWALK_HEIGHT + this.buildings[b].maxFloors * CELL_SIZE + 0.6;
+  }
+
+  getBuildingMinFloorIntegrity(b: number): number {
+    if (b < 0 || b >= this.buildingCount) return 1;
+    if (this.buildingCollapsed[b] === 1) return 0;
+
+    const meta = this.buildings[b];
+    const baseOffset = this.buildingFloorOffset[b];
+    let minRatio = 1;
+    for (let f = 0; f < meta.maxFloors; f++) {
+      const init = this.floorInitialSupport[baseOffset + f];
+      if (init <= 0) continue;
+      const ratio = this.floorRemainingSupport[baseOffset + f] / init;
+      if (ratio < minRatio) {
+        minRatio = ratio;
+      }
+    }
+    return minRatio;
   }
 
   applyRadialDamage(

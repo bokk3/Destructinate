@@ -4,6 +4,7 @@ import type { Simulation } from '../sim/Simulation';
 import type { DestructionEvent, HeroActionEvent } from '../sim/protocol';
 import { CityRenderer } from './CityRenderer';
 import { DestructionVfx } from './DestructionVfx';
+import { HeroModel } from './HeroModel';
 import { MovementVfx } from './MovementVfx';
 import { TMP_VEC3_A, TMP_VEC3_B, TMP_VEC3_C } from './scratch';
 
@@ -27,12 +28,34 @@ const SKY_VERTEX_SHADER = /* glsl */ `
 const SKY_FRAGMENT_SHADER = /* glsl */ `
   varying vec3 vWorldDir;
   void main() {
-    float h = clamp(vWorldDir.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 dir = normalize(vWorldDir);
+    float h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 horizon = vec3(1.0, 0.62, 0.42);   // warm sunset coral-gold
     vec3 midSky  = vec3(0.16, 0.78, 0.96);  // vibrant cyan
     vec3 zenith  = vec3(0.08, 0.34, 0.88);  // electric cobalt blue
     vec3 col = mix(horizon, midSky, smoothstep(0.46, 0.64, h));
     col = mix(col, zenith, smoothstep(0.62, 0.96, h));
+
+    // Glowing sun disc & golden atmospheric halo
+    vec3 sunDir = normalize(vec3(0.52, 0.42, -0.74));
+    float sunDot = max(0.0, dot(dir, sunDir));
+    col += vec3(1.0, 0.78, 0.45) * pow(sunDot, 12.0) * 0.38;
+    col += vec3(1.0, 0.95, 0.82) * smoothstep(0.9965, 0.9992, sunDot) * 0.95;
+
+    // Soft stylized high-altitude clouds
+    float az = atan(dir.z, dir.x);
+    float cloudBand = smoothstep(0.06, 0.24, dir.y) * (1.0 - smoothstep(0.24, 0.45, dir.y));
+    float cloudWave = sin(az * 6.0) * 0.5 + sin(az * 13.0 + 1.4) * 0.35 + sin(az * 23.0) * 0.15;
+    col = mix(col, vec3(1.0, 0.92, 0.86), clamp(cloudWave * cloudBand * 0.28, 0.0, 0.35));
+
+    // Distant megacity skyline silhouette around the horizon
+    float seg = floor((az + 3.14159265) * 14.0);
+    float bHeight = fract(sin(seg * 127.1 + 31.7) * 43758.5453) * 0.075 + 0.012;
+    if (dir.y > -0.02 && dir.y < bHeight) {
+      float silhouetteMix = 1.0 - smoothstep(bHeight - 0.008, bHeight, dir.y);
+      col = mix(col, vec3(0.26, 0.32, 0.54), silhouetteMix * 0.68);
+    }
+
     gl_FragColor = vec4(col, 1.0);
   }
 `;
@@ -60,12 +83,10 @@ export class GameRenderer {
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
 
-  private readonly cityRenderer: CityRenderer;
+  private cityRenderer: CityRenderer;
   private readonly movementVfx: MovementVfx;
   private readonly destructionVfx: DestructionVfx;
-  private readonly heroGroup: THREE.Group;
-  private readonly heroVisual: THREE.Group;
-  private readonly heroCape: THREE.Mesh;
+  private readonly heroModel: HeroModel;
   private readonly blobShadow: THREE.Mesh;
   private readonly skyDome: THREE.Mesh;
   private readonly cameraTarget = new THREE.Vector3();
@@ -89,7 +110,7 @@ export class GameRenderer {
     this.renderer.shadowMap.enabled = false;
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0x6bd4f5, 0.0022);
+    this.scene.fog = new THREE.FogExp2(0x6bd4f5, 0.0021);
 
     this.camera = new THREE.PerspectiveCamera(
       BASE_FOV,
@@ -99,7 +120,6 @@ export class GameRenderer {
     );
     this.camera.position.set(0, 11, 18);
 
-    // Vibrant stylized daylight / sunset-pop lighting
     const hemi = new THREE.HemisphereLight(0xa5ecff, 0x3b3556, 1.2);
     this.scene.add(hemi);
 
@@ -107,9 +127,8 @@ export class GameRenderer {
     sun.position.set(55, 95, 40);
     this.scene.add(sun);
 
-    // Procedural sky dome
     this.skyDome = new THREE.Mesh(
-      new THREE.SphereGeometry(460, 24, 16),
+      new THREE.SphereGeometry(460, 28, 18),
       new THREE.ShaderMaterial({
         vertexShader: SKY_VERTEX_SHADER,
         fragmentShader: SKY_FRAGMENT_SHADER,
@@ -119,7 +138,6 @@ export class GameRenderer {
     );
     this.scene.add(this.skyDome);
 
-    // Base asphalt road ground plane
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(360, 360),
       new THREE.MeshLambertMaterial({ color: 0x1e293b })
@@ -128,45 +146,16 @@ export class GameRenderer {
     ground.position.y = 0;
     this.scene.add(ground);
 
-    // Procedural instanced city & debris renderer
     this.cityRenderer = new CityRenderer(sim.city);
     this.scene.add(this.cityRenderer.group);
 
-    // Phase 3 movement VFX & Phase 4 destruction VFX
     this.movementVfx = new MovementVfx();
     this.destructionVfx = new DestructionVfx();
     this.scene.add(this.movementVfx.group, this.destructionVfx.group);
 
-    // Superhero character hierarchy (outer pos/yaw, inner procedural pose)
-    this.heroGroup = new THREE.Group();
-    this.heroVisual = new THREE.Group();
-    this.heroGroup.add(this.heroVisual);
+    this.heroModel = new HeroModel();
+    this.scene.add(this.heroModel.root);
 
-    const torso = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.5, 1.0, 6, 12),
-      new THREE.MeshStandardMaterial({ color: 0xff4b3e, roughness: 0.35, metalness: 0.1 })
-    );
-    torso.position.y = 1.02;
-    this.heroVisual.add(torso);
-
-    const visor = new THREE.Mesh(
-      new THREE.BoxGeometry(0.6, 0.22, 0.34),
-      new THREE.MeshBasicMaterial({ color: 0x38f9ff })
-    );
-    visor.position.set(0, 1.58, 0.36);
-    this.heroVisual.add(visor);
-
-    this.heroCape = new THREE.Mesh(
-      new THREE.BoxGeometry(0.74, 1.15, 0.08),
-      new THREE.MeshStandardMaterial({ color: 0xffc837, roughness: 0.45 })
-    );
-    this.heroCape.position.set(0, 1.0, -0.45);
-    this.heroCape.rotation.x = 0.18;
-    this.heroVisual.add(this.heroCape);
-
-    this.scene.add(this.heroGroup);
-
-    // Crisp ground/rooftop-projected blob shadow
     const shadowTex = createBlobShadowTexture();
     this.blobShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(2.1, 2.1),
@@ -192,14 +181,22 @@ export class GameRenderer {
   ): void {
     for (let i = 0; i < actionEvents.length; i++) {
       const ev = actionEvents[i];
-      if (ev.type === 'building_collapse') {
+      if (ev.type === 'hypernova') {
+        this.addTrauma(0.88);
+      } else if (ev.type === 'explosion') {
+        this.addTrauma(0.78);
+      } else if (ev.type === 'bounty_collapse') {
+        this.addTrauma(0.75);
+      } else if (ev.type === 'building_collapse') {
         this.addTrauma(0.72);
       } else if (ev.type === 'slam' && ev.power >= 0.9) {
         this.addTrauma(0.65);
+      } else if (ev.type === 'jackpot') {
+        this.addTrauma(0.42);
       } else if (ev.type === 'super_jump') {
         this.addTrauma(0.32);
       } else if (ev.type === 'punch') {
-        this.addTrauma(0.24);
+        this.addTrauma(0.24 * ev.power);
       } else if (ev.type === 'wallkick') {
         this.addTrauma(0.22);
       } else if (ev.type === 'level_up') {
@@ -267,7 +264,7 @@ export class GameRenderer {
     actionEvents: readonly HeroActionEvent[],
     particleScale: number
   ): void {
-    this.cityRenderer.sync(sim.city, sim.debris);
+    this.cityRenderer.sync(sim.city, sim.debris, sim.traffic);
     this.accumulateTraumaFromEvents(sim, destructionEvents, actionEvents);
 
     const p = sim.state.player;
@@ -278,32 +275,11 @@ export class GameRenderer {
       p.prevPos[2] + (p.pos[2] - p.prevPos[2]) * alpha
     );
 
-    this.heroGroup.position.copy(TMP_VEC3_A);
-    this.heroGroup.rotation.y = p.yaw;
+    this.heroModel.root.position.copy(TMP_VEC3_A);
+    this.heroModel.root.rotation.y = p.yaw;
 
-    // Procedural superhero pose feedback
-    const speedSq = p.vel[0] * p.vel[0] + p.vel[2] * p.vel[2];
-    const horizSpeed = Math.sqrt(speedSq);
-    if (p.jumpCharge > 0.02 && p.grounded) {
-      const squash = 1 - p.jumpCharge * 0.34;
-      const widen = 1 + p.jumpCharge * 0.22;
-      this.heroVisual.scale.set(widen, squash, widen);
-      this.heroVisual.rotation.set(p.jumpCharge * 0.25, 0, 0);
-    } else if (p.isSlamming) {
-      this.heroVisual.scale.set(0.9, 1.15, 0.9);
-      this.heroVisual.rotation.set(0.95, 0, 0);
-    } else if (p.onWall && !p.grounded) {
-      this.heroVisual.scale.set(1, 1, 1);
-      this.heroVisual.rotation.set(-0.22, 0, 0);
-    } else if (p.dashTimer > 0) {
-      this.heroVisual.scale.set(0.92, 1.04, 1.12);
-      this.heroVisual.rotation.set(0.55, 0, 0);
-    } else {
-      this.heroVisual.scale.set(1, 1, 1);
-      this.heroVisual.rotation.set(Math.min(0.32, horizSpeed * 0.013), 0, 0);
-    }
-
-    this.heroCape.rotation.x = 0.16 + Math.min(0.95, horizSpeed * 0.034);
+    const horizSpeed = Math.hypot(p.vel[0], p.vel[2]);
+    this.heroModel.update(p, horizSpeed, frameDt);
 
     const surfaceY = sim.getGroundHeightAt(TMP_VEC3_A.x, TMP_VEC3_A.z, TMP_VEC3_A.y);
     const heightAboveSurface = Math.max(0, TMP_VEC3_A.y - surfaceY);
@@ -314,11 +290,12 @@ export class GameRenderer {
     this.movementVfx.update(sim, actionEvents, TMP_VEC3_A, surfaceY, frameDt, particleScale);
     this.destructionVfx.update(sim, destructionEvents, actionEvents, frameDt, particleScale);
 
-    // Dynamic FOV kick during Dashes, Super Jumps & Meteor Slams
+    // Dynamic FOV kick during Dashes, Super Jumps, Slams & Overdrive
     const targetFov =
       BASE_FOV +
       (p.dashTimer > 0 ? 11 : 0) +
       (p.isSlamming ? 10 : 0) +
+      (p.overdriveTimer > 0 ? 6 : 0) +
       (p.vel[1] > 24 ? 7 : 0) +
       Math.min(7, Math.max(0, horizSpeed - 18) * 0.4);
     this.currentFov += (targetFov - this.currentFov) * Math.min(1, frameDt * 9);
@@ -327,8 +304,7 @@ export class GameRenderer {
       this.camera.updateProjectionMatrix();
     }
 
-    // Spherical 3D orbit camera with subtle speed pull-back & ground clamp
-    const camDistance = 14.2 + Math.min(3.2, horizSpeed * 0.09);
+    const camDistance = 14.2 + Math.min(3.5, horizSpeed * 0.09);
     const cosPitch = Math.cos(cameraPitch);
     const sinPitch = Math.sin(cameraPitch);
     const camX = TMP_VEC3_A.x + Math.sin(cameraYaw) * cosPitch * camDistance;
@@ -339,7 +315,6 @@ export class GameRenderer {
     TMP_VEC3_B.set(camX, Math.max(rawCamY, camFloorY), camZ);
     this.camera.position.lerp(TMP_VEC3_B, 0.24);
 
-    // Trauma-based screen shake
     this.shakeClock += frameDt;
     if (this.trauma > 0.001) {
       this.trauma = Math.max(0, this.trauma - frameDt * 1.9);
@@ -372,9 +347,8 @@ export class GameRenderer {
   resetCity(sim: Simulation): void {
     this.scene.remove(this.cityRenderer.group);
     this.cityRenderer.dispose();
-    const nextCity = new CityRenderer(sim.city);
-    (this as unknown as { cityRenderer: CityRenderer }).cityRenderer = nextCity;
-    this.scene.add(nextCity.group);
+    this.cityRenderer = new CityRenderer(sim.city);
+    this.scene.add(this.cityRenderer.group);
     this.trauma = 0;
     this.currentFov = BASE_FOV;
     this.camera.fov = BASE_FOV;
@@ -382,6 +356,7 @@ export class GameRenderer {
   }
 
   dispose(): void {
+    this.heroModel.dispose();
     this.destructionVfx.dispose();
     this.movementVfx.dispose();
     this.cityRenderer.dispose();

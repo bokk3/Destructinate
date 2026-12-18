@@ -24,6 +24,10 @@ export interface PlayerSimState {
   isSlamming: boolean;
   dashTimer: number;
   dashCooldown: number;
+  overdrive: number;
+  overdriveTimer: number;
+  punchComboStep: number;
+  punchAnimTimer: number;
   xp: number;
   level: number;
   score: number;
@@ -39,5 +43,8 @@ export interface SimWorldState {
   timeRemaining: number;
   mode: RunMode;
   runFinished: boolean;
+  bountyBuildings: [number, number];
+  nearestBuildingId: number;
+  nearestBuildingIntegrity: number;
   player: PlayerSimState;
 }

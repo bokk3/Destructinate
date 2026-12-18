@@ -8,6 +8,7 @@ import {
 import { CellKind, DebrisVisualKind, type CellKindValue } from './CityTypes';
 import { CityWorld } from './CityWorld';
 import { DebrisPool } from './DebrisPool';
+import { TrafficSystem, type TrafficHitResult } from './TrafficSystem';
 import { Mulberry32 } from './prng';
 import { getComboMultiplier, getHeroLevelStats, levelFromXp } from './progression';
 import type { DestructionEvent, HeroActionEvent, PlayerCommand } from './protocol';
@@ -27,17 +28,19 @@ const HERO_FRICTION = 12;
 const HERO_JUMP_IMPULSE = 19.5;
 const HERO_HALF_WIDTH = 0.52;
 const HERO_HEIGHT = 2.05;
+const MAX_WAVES = 6;
 
-function isDashSmashable(kind: CellKindValue): boolean {
+function isPropSmashable(kind: CellKindValue, includeCars: boolean): boolean {
+  if (kind === CellKind.Car) return includeCars;
   return (
     kind === CellKind.Glass ||
     kind === CellKind.Billboard ||
     kind === CellKind.AcUnit ||
-    kind === CellKind.Car ||
     kind === CellKind.Lamppost ||
     kind === CellKind.Hydrant ||
     kind === CellKind.Bench ||
-    kind === CellKind.Tree
+    kind === CellKind.Tree ||
+    kind === CellKind.Generator
   );
 }
 
@@ -46,17 +49,40 @@ export class Simulation {
   readonly rng: Mulberry32;
   readonly city: CityWorld;
   readonly debris: DebrisPool;
+  readonly traffic: TrafficSystem;
   readonly events: DestructionEvent[] = [];
   readonly actionEvents: HeroActionEvent[] = [];
 
+  // Ranged Hypernova Overdrive piercing shockwave pool (SoA, zero allocations)
+  readonly waveCapacity = MAX_WAVES;
+  readonly waveActive = new Uint8Array(MAX_WAVES);
+  readonly waveX = new Float32Array(MAX_WAVES);
+  readonly waveY = new Float32Array(MAX_WAVES);
+  readonly waveZ = new Float32Array(MAX_WAVES);
+  readonly waveDx = new Float32Array(MAX_WAVES);
+  readonly waveDz = new Float32Array(MAX_WAVES);
+  readonly waveDistLeft = new Float32Array(MAX_WAVES);
+  private waveCursor = 0;
+
   private readonly queryScratch = new Int32Array(256);
   private readonly impactScratch: Vec3Tuple = [0, 0, 0];
+  private readonly centerScratch: [number, number] = [0, 0];
+  private readonly trafficHitScratch: TrafficHitResult = {
+    xpEarned: 0,
+    vehiclesHit: 0,
+    goldTrucksHit: 0,
+    hitX: 0,
+    hitY: 0,
+    hitZ: 0,
+  };
 
   private moveInputX = 0;
   private moveInputZ = 0;
   private moveSprint = false;
   private moveJumpCharging = false;
   private punchCooldown = 0;
+  private lastPunchTick = -100;
+  private lastBowlingTick = -100;
 
   // Wall-run / sequential wall-kick state
   private wallCoyoteTimer = 0;
@@ -71,6 +97,7 @@ export class Simulation {
     this.rng = new Mulberry32(seed);
     this.city = new CityWorld(seed);
     this.debris = new DebrisPool();
+    this.traffic = new TrafficSystem(this.rng.fork(0x74726166));
 
     const player: PlayerSimState = {
       actorId,
@@ -86,6 +113,10 @@ export class Simulation {
       isSlamming: false,
       dashTimer: 0,
       dashCooldown: 0,
+      overdrive: 0,
+      overdriveTimer: 0,
+      punchComboStep: 0,
+      punchAnimTimer: 0,
       xp: 0,
       level: 1,
       score: 0,
@@ -95,14 +126,34 @@ export class Simulation {
       buildingsCollapsed: 0,
     };
 
+    const bountyA = this.pickNewBountyBuilding(-1);
+    const bountyB = this.pickNewBountyBuilding(bountyA);
+
     this.state = {
       seed,
       tick: 0,
       timeRemaining: BLITZ_DURATION_SECONDS,
       mode,
       runFinished: false,
+      bountyBuildings: [bountyA, bountyB],
+      nearestBuildingId: -1,
+      nearestBuildingIntegrity: 1,
       player,
     };
+  }
+
+  private pickNewBountyBuilding(excludeId: number): number {
+    const total = this.city.buildings.length;
+    if (total === 0) return -1;
+    const startIdx = this.rng.nextInt(0, total - 1);
+    for (let offset = 0; offset < total; offset++) {
+      const idx = (startIdx + offset) % total;
+      if (idx === excludeId) continue;
+      if (!this.city.isBuildingCollapsed(idx)) {
+        return idx;
+      }
+    }
+    return -1;
   }
 
   setMode(mode: RunMode): void {
@@ -128,15 +179,11 @@ export class Simulation {
     p.prevPos[1] = p.pos[1];
     p.prevPos[2] = p.pos[2];
 
-    if (this.punchCooldown > 0) {
-      this.punchCooldown = Math.max(0, this.punchCooldown - FIXED_DT);
-    }
-    if (p.dashCooldown > 0) {
-      p.dashCooldown = Math.max(0, p.dashCooldown - FIXED_DT);
-    }
-    if (this.wallCoyoteTimer > 0) {
-      this.wallCoyoteTimer = Math.max(0, this.wallCoyoteTimer - FIXED_DT);
-    }
+    if (this.punchCooldown > 0) this.punchCooldown = Math.max(0, this.punchCooldown - FIXED_DT);
+    if (p.dashCooldown > 0) p.dashCooldown = Math.max(0, p.dashCooldown - FIXED_DT);
+    if (p.punchAnimTimer > 0) p.punchAnimTimer = Math.max(0, p.punchAnimTimer - FIXED_DT);
+    if (p.overdriveTimer > 0) p.overdriveTimer = Math.max(0, p.overdriveTimer - FIXED_DT);
+    if (this.wallCoyoteTimer > 0) this.wallCoyoteTimer = Math.max(0, this.wallCoyoteTimer - FIXED_DT);
     if (this.wallReattachLockTimer > 0) {
       this.wallReattachLockTimer = Math.max(0, this.wallReattachLockTimer - FIXED_DT);
     }
@@ -153,24 +200,42 @@ export class Simulation {
       this.state.runFinished = true;
     }
 
+    this.traffic.step(FIXED_DT);
+
     if (!this.state.runFinished) {
       for (let i = 0; i < commands.length; i++) {
         this.applyCommand(commands[i]);
       }
 
       if (this.moveJumpCharging && p.grounded) {
-        p.jumpCharge = Math.min(1, p.jumpCharge + FIXED_DT / 0.62);
+        const chargeDuration = p.overdriveTimer > 0 ? 0.38 : 0.62;
+        p.jumpCharge = Math.min(1, p.jumpCharge + FIXED_DT / chargeDuration);
       } else if (!p.grounded) {
         p.jumpCharge = 0;
       }
 
       this.integratePlayer();
     } else {
-      // Let hero gently settle if run just finished mid-air
       p.jumpCharge = 0;
       p.vel[0] *= 0.85;
       p.vel[2] *= 0.85;
       this.integratePlayer();
+    }
+
+    this.stepOverdriveWaves();
+    this.stepCarBowling();
+
+    const expRes = this.city.flushExplosions(
+      p.actorId,
+      this.state.tick,
+      this.events,
+      this.actionEvents,
+      this.debris,
+      this.rng,
+      this.queryScratch
+    );
+    if (expRes.xpEarned > 0) {
+      this.awardXp(expRes.xpEarned, Math.max(2, expRes.hitCount));
     }
 
     const collapseXp = this.city.stepCollapses(
@@ -193,7 +258,6 @@ export class Simulation {
         this.state.timeRemaining += bonusBuildings * 8;
       }
 
-      // Resolve centroid from latest collapse event if available
       let cx = p.pos[0];
       let cy = p.pos[1] + 5;
       let cz = p.pos[2];
@@ -212,6 +276,12 @@ export class Simulation {
         pos: [cx, cy, cz],
         power: bonusBuildings,
       });
+
+      this.checkBountyCollapses();
+    }
+
+    if (this.state.tick % 6 === 0) {
+      this.updateNearestBuildingStatus();
     }
 
     this.debris.step(FIXED_DT);
@@ -233,6 +303,56 @@ export class Simulation {
     this.state.tick += 1;
   }
 
+  private checkBountyCollapses(): void {
+    const p = this.state.player;
+    const bounties = this.state.bountyBuildings;
+    for (let slot = 0; slot < 2; slot++) {
+      const bId = bounties[slot];
+      if (bId >= 0 && this.city.isBuildingCollapsed(bId)) {
+        this.city.getBuildingCenterXZ(bId, this.centerScratch);
+        this.awardXp(1500, 6);
+        if (p.overdriveTimer <= 0) {
+          p.overdrive = Math.min(100, p.overdrive + 30);
+        }
+        if (this.state.mode === 'blitz' && !this.state.runFinished) {
+          this.state.timeRemaining += 12;
+        }
+        this.actionEvents.push({
+          type: 'bounty_collapse',
+          tick: this.state.tick,
+          actorId: p.actorId,
+          pos: [this.centerScratch[0], 10, this.centerScratch[1]],
+          power: 1,
+        });
+
+        const other = bounties[slot === 0 ? 1 : 0];
+        bounties[slot] = this.pickNewBountyBuilding(other);
+      }
+    }
+  }
+
+  private updateNearestBuildingStatus(): void {
+    const p = this.state.player;
+    let bestId = -1;
+    let bestDistSq = 22 * 22;
+
+    for (let b = 0; b < this.city.buildings.length; b++) {
+      if (this.city.isBuildingCollapsed(b)) continue;
+      this.city.getBuildingCenterXZ(b, this.centerScratch);
+      const dx = this.centerScratch[0] - p.pos[0];
+      const dz = this.centerScratch[1] - p.pos[2];
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestId = b;
+      }
+    }
+
+    this.state.nearestBuildingId = bestId;
+    this.state.nearestBuildingIntegrity =
+      bestId >= 0 ? this.city.getBuildingMinFloorIntegrity(bestId) : 1;
+  }
+
   private awardXp(xpGain: number, comboSteps: number): void {
     if (xpGain <= 0 || this.state.runFinished) return;
     const p = this.state.player;
@@ -246,6 +366,11 @@ export class Simulation {
     p.xp += xpGain;
     p.score += Math.round(xpGain * mult);
 
+    if (p.overdriveTimer <= 0) {
+      const rate = this.state.mode === 'sandbox' ? 0.08 : 0.045;
+      p.overdrive = Math.min(100, p.overdrive + xpGain * rate);
+    }
+
     const nextLevel = levelFromXp(p.xp);
     if (nextLevel > p.level) {
       p.level = nextLevel;
@@ -257,7 +382,6 @@ export class Simulation {
         power: p.level,
       });
 
-      // Celebratory radial level-up pulse shatters nearby glass & street props
       this.impactScratch[0] = p.pos[0];
       this.impactScratch[1] = p.pos[1] + 1.0;
       this.impactScratch[2] = p.pos[2];
@@ -277,6 +401,257 @@ export class Simulation {
     }
   }
 
+  private applyTrafficHit(
+    cx: number,
+    cy: number,
+    cz: number,
+    radius: number,
+    impX: number,
+    impY: number,
+    impZ: number
+  ): number {
+    const p = this.state.player;
+    this.traffic.damageInRadius(
+      cx,
+      cy,
+      cz,
+      radius,
+      impX,
+      impY,
+      impZ,
+      this.debris,
+      this.rng,
+      this.trafficHitScratch
+    );
+
+    if (this.trafficHitScratch.vehiclesHit > 0) {
+      this.awardXp(this.trafficHitScratch.xpEarned, this.trafficHitScratch.vehiclesHit * 2);
+      if (this.trafficHitScratch.goldTrucksHit > 0) {
+        if (p.overdriveTimer <= 0) {
+          p.overdrive = Math.min(100, p.overdrive + 35 * this.trafficHitScratch.goldTrucksHit);
+        }
+        this.actionEvents.push({
+          type: 'jackpot',
+          tick: this.state.tick,
+          actorId: p.actorId,
+          pos: [
+            this.trafficHitScratch.hitX,
+            this.trafficHitScratch.hitY + 1.0,
+            this.trafficHitScratch.hitZ,
+          ],
+          power: this.trafficHitScratch.goldTrucksHit,
+        });
+      }
+    }
+    return this.trafficHitScratch.vehiclesHit;
+  }
+
+  private spawnOverdriveWave(x: number, y: number, z: number, dx: number, dz: number): void {
+    const slot = this.waveCursor;
+    this.waveCursor = (this.waveCursor + 1) % MAX_WAVES;
+    this.waveActive[slot] = 1;
+    this.waveX[slot] = x;
+    this.waveY[slot] = y;
+    this.waveZ[slot] = z;
+    this.waveDx[slot] = dx;
+    this.waveDz[slot] = dz;
+    this.waveDistLeft[slot] = 26.0;
+  }
+
+  private stepOverdriveWaves(): void {
+    const p = this.state.player;
+    const speed = 48.0;
+    const stepDist = speed * FIXED_DT;
+
+    for (let i = 0; i < MAX_WAVES; i++) {
+      if (this.waveActive[i] === 0) continue;
+
+      this.waveX[i] += this.waveDx[i] * stepDist;
+      this.waveZ[i] += this.waveDz[i] * stepDist;
+      this.waveDistLeft[i] -= stepDist;
+
+      this.impactScratch[0] = this.waveX[i];
+      this.impactScratch[1] = this.waveY[i];
+      this.impactScratch[2] = this.waveZ[i];
+
+      const res = this.city.applyRadialDamage(
+        this.impactScratch,
+        3.6,
+        3,
+        28,
+        p.actorId,
+        'punch',
+        this.state.tick,
+        this.events,
+        this.debris,
+        this.rng,
+        this.queryScratch
+      );
+      if (res.xpEarned > 0) {
+        this.awardXp(res.xpEarned, res.hitCount);
+      }
+
+      this.applyTrafficHit(
+        this.waveX[i],
+        this.waveY[i],
+        this.waveZ[i],
+        3.2,
+        this.waveDx[i] * 26,
+        12,
+        this.waveDz[i] * 26
+      );
+
+      if (this.waveDistLeft[i] <= 0) {
+        this.waveActive[i] = 0;
+      }
+    }
+  }
+
+  private stepCarBowling(): void {
+    if (this.debris.activeCount === 0) return;
+    const p = this.state.player;
+    const minSpeedSq = 9.5 * 9.5;
+    let bowledHit = false;
+    let bowlX = 0;
+    let bowlY = 0;
+    let bowlZ = 0;
+
+    for (let i = 0; i < this.debris.capacity; i++) {
+      if (this.debris.active[i] === 0) continue;
+      if (this.debris.visualKind[i] !== DebrisVisualKind.CarBody) continue;
+      if (this.debris.age[i] < 0.08) continue;
+
+      const vx = this.debris.velX[i];
+      const vy = this.debris.velY[i];
+      const vz = this.debris.velZ[i];
+      if (vx * vx + vy * vy + vz * vz < minSpeedSq) continue;
+
+      const px = this.debris.posX[i];
+      const py = this.debris.posY[i];
+      const pz = this.debris.posZ[i];
+
+      const count = this.city.queryAABB(
+        px - 1.75,
+        pz - 1.75,
+        px + 1.75,
+        pz + 1.75,
+        this.queryScratch
+      );
+
+      for (let c = 0; c < count; c++) {
+        const cid = this.queryScratch[c];
+        if (this.city.cy[cid] + this.city.hy[cid] < py - 1.2) continue;
+        if (this.city.cy[cid] - this.city.hy[cid] > py + 1.5) continue;
+
+        this.impactScratch[0] = px;
+        this.impactScratch[1] = py;
+        this.impactScratch[2] = pz;
+
+        const xp = this.city.damageCell(
+          cid,
+          2,
+          this.impactScratch,
+          vx * 0.75,
+          8,
+          vz * 0.75,
+          p.actorId,
+          'punch',
+          this.state.tick,
+          this.events,
+          this.debris,
+          this.rng
+        );
+        if (xp > 0) {
+          this.awardXp(xp, 1);
+          bowledHit = true;
+          bowlX = px;
+          bowlY = py;
+          bowlZ = pz;
+        }
+      }
+
+      const vHits = this.applyTrafficHit(px, py, pz, 1.85, vx * 0.85, 10, vz * 0.85);
+      if (vHits > 0) {
+        bowledHit = true;
+        bowlX = px;
+        bowlY = py;
+        bowlZ = pz;
+      }
+    }
+
+    if (bowledHit && this.state.tick - this.lastBowlingTick >= 18) {
+      this.lastBowlingTick = this.state.tick;
+      this.actionEvents.push({
+        type: 'car_bowling',
+        tick: this.state.tick,
+        actorId: p.actorId,
+        pos: [bowlX, bowlY + 1.2, bowlZ],
+        power: 1,
+      });
+    }
+  }
+
+  private steerTowardTarget(dx: number, dz: number): [number, number] {
+    const p = this.state.player;
+    let bestDot = 0.86;
+    let bestDirX = dx;
+    let bestDirZ = dz;
+    let found = false;
+
+    // Prioritize moving Gold Trucks & traffic in front cone
+    for (let i = 0; i < this.traffic.capacity; i++) {
+      if (this.traffic.active[i] === 0) continue;
+      if (Math.abs(this.traffic.posY[i] - p.pos[1]) > 4.2) continue;
+      const tx = this.traffic.posX[i] - p.pos[0];
+      const tz = this.traffic.posZ[i] - p.pos[2];
+      const dist = Math.hypot(tx, tz);
+      if (dist < 0.5 || dist > 8.5) continue;
+      const ux = tx / dist;
+      const uz = tz / dist;
+      const dot = ux * dx + uz * dz;
+      if (dot > bestDot) {
+        bestDot = dot;
+        bestDirX = ux;
+        bestDirZ = uz;
+        found = true;
+      }
+    }
+
+    if (!found) {
+      const count = this.city.queryAABB(
+        p.pos[0] - 7.5,
+        p.pos[2] - 7.5,
+        p.pos[0] + 7.5,
+        p.pos[2] + 7.5,
+        this.queryScratch
+      );
+      for (let i = 0; i < count; i++) {
+        const cid = this.queryScratch[i];
+        const kind = this.city.kind[cid];
+        if (kind !== CellKind.Generator && kind !== CellKind.Car) continue;
+        if (Math.abs(this.city.cy[cid] - (p.pos[1] + 1)) > 3.8) continue;
+
+        const tx = this.city.cx[cid] - p.pos[0];
+        const tz = this.city.cz[cid] - p.pos[2];
+        const dist = Math.hypot(tx, tz);
+        if (dist < 0.4 || dist > 7.5) continue;
+        const ux = tx / dist;
+        const uz = tz / dist;
+        const dot = ux * dx + uz * dz;
+        if (dot > bestDot) {
+          bestDot = dot;
+          bestDirX = ux;
+          bestDirZ = uz;
+        }
+      }
+    }
+
+    const bx = dx * 0.35 + bestDirX * 0.65;
+    const bz = dz * 0.35 + bestDirZ * 0.65;
+    const len = Math.hypot(bx, bz) || 1;
+    return [bx / len, bz / len];
+  }
+
   private executeWallKick(aimDirX: number, aimDirZ: number, overrideNormal?: Vec3Tuple): void {
     const p = this.state.player;
     const wnX = overrideNormal
@@ -294,7 +669,6 @@ export class Simulation {
 
     const stats = getHeroLevelStats(p.level);
 
-    // Fracture & blow out wall tiles right behind hero's boots
     this.impactScratch[0] = p.pos[0] - wnX * 0.95;
     this.impactScratch[1] = p.pos[1] + 0.85;
     this.impactScratch[2] = p.pos[2] - wnZ * 0.95;
@@ -316,7 +690,6 @@ export class Simulation {
       this.awardXp(kickDamage.xpEarned, kickDamage.hitCount);
     }
 
-    // Amplified diagonal kick-off across avenues & up skyscrapers
     this.wallChainCount = Math.min(8, this.wallChainCount + 1);
     p.vel[1] = 22.0 + this.wallChainCount * 0.85;
 
@@ -353,6 +726,7 @@ export class Simulation {
     if (cmd.actorId !== p.actorId) return;
 
     const stats = getHeroLevelStats(p.level);
+    const odSpeedMult = p.overdriveTimer > 0 ? 1.32 : 1.0;
 
     switch (cmd.type) {
       case 'move': {
@@ -372,6 +746,44 @@ export class Simulation {
         }
         break;
       }
+      case 'overdrive': {
+        if (p.overdrive >= 100) {
+          p.overdrive = 0;
+          p.overdriveTimer = 6.5;
+
+          this.impactScratch[0] = p.pos[0];
+          this.impactScratch[1] = p.pos[1] + 1.2;
+          this.impactScratch[2] = p.pos[2];
+
+          const res = this.city.applyRadialDamage(
+            this.impactScratch,
+            13.5,
+            3,
+            38,
+            p.actorId,
+            'slam',
+            this.state.tick,
+            this.events,
+            this.debris,
+            this.rng,
+            this.queryScratch
+          );
+          if (res.xpEarned > 0) {
+            this.awardXp(res.xpEarned, res.hitCount);
+          }
+
+          this.applyTrafficHit(p.pos[0], p.pos[1] + 1.0, p.pos[2], 13.5, 0, 18, 0);
+
+          this.actionEvents.push({
+            type: 'hypernova',
+            tick: this.state.tick,
+            actorId: p.actorId,
+            pos: [p.pos[0], p.pos[1] + 1.0, p.pos[2]],
+            power: 1,
+          });
+        }
+        break;
+      }
       case 'wallkick': {
         if (p.canWallKick) {
           this.executeWallKick(cmd.aimDir[0], cmd.aimDir[2], cmd.normal);
@@ -385,7 +797,8 @@ export class Simulation {
         }
         if (p.grounded) {
           const charge = Math.max(0, Math.min(1, Math.max(cmd.chargeRatio, p.jumpCharge)));
-          p.vel[1] = HERO_JUMP_IMPULSE + charge * stats.superJumpBonus;
+          const odBoost = p.overdriveTimer > 0 ? 5.0 : 0;
+          p.vel[1] = HERO_JUMP_IMPULSE + charge * (stats.superJumpBonus + odBoost);
           p.grounded = false;
           p.jumpCharge = 0;
           p.isSlamming = false;
@@ -412,10 +825,18 @@ export class Simulation {
               this.awardXp(result.xpEarned, result.hitCount);
             }
 
-            // Spray pavement/asphalt chips upward on Super Jump launch
-            const chipCount = 4;
-            for (let c = 0; c < chipCount; c++) {
-              const ang = (c / chipCount) * Math.PI * 2 + this.rng.nextRange(-0.3, 0.3);
+            this.applyTrafficHit(
+              p.pos[0],
+              p.pos[1] + 0.5,
+              p.pos[2],
+              3.5 + charge * 2.4,
+              0,
+              14,
+              0
+            );
+
+            for (let c = 0; c < 4; c++) {
+              const ang = (c / 4) * Math.PI * 2 + this.rng.nextRange(-0.3, 0.3);
               const spd = this.rng.nextRange(4, 9) * (0.6 + charge);
               this.debris.spawn(
                 DebrisVisualKind.SolidChunk,
@@ -464,13 +885,13 @@ export class Simulation {
             Math.sqrt(cmd.dir[0] * cmd.dir[0] + cmd.dir[2] * cmd.dir[2]) || 1;
           const dx = cmd.dir[0] / dirLen;
           const dz = cmd.dir[2] / dirLen;
-          const dashSpeed = 36 * stats.speedMult;
+          const dashSpeed = 36 * stats.speedMult * odSpeedMult;
           p.vel[0] = dx * dashSpeed;
           p.vel[1] = Math.max(p.vel[1], 3.5);
           p.vel[2] = dz * dashSpeed;
           p.yaw = Math.atan2(dx, dz);
           p.dashTimer = 0.24;
-          p.dashCooldown = 0.65;
+          p.dashCooldown = p.overdriveTimer > 0 ? 0.32 : 0.65;
           p.isSlamming = false;
           this.actionEvents.push({
             type: 'dash',
@@ -483,30 +904,81 @@ export class Simulation {
         break;
       }
       case 'punch': {
-        if (cmd.airSlam && !p.grounded) {
-          if (!p.isSlamming) {
-            p.isSlamming = true;
-            p.onWall = false;
-            p.vel[0] *= 0.2;
-            p.vel[2] *= 0.2;
-            p.vel[1] = -46;
+        if (cmd.airSlam) {
+          if (!p.grounded) {
+            if (!p.isSlamming) {
+              p.isSlamming = true;
+              p.onWall = false;
+              p.vel[0] *= 0.2;
+              p.vel[2] *= 0.2;
+              p.vel[1] = -48;
+              this.actionEvents.push({
+                type: 'slam',
+                tick: this.state.tick,
+                actorId: p.actorId,
+                pos: [p.pos[0], p.pos[1], p.pos[2]],
+                power: 0.45,
+              });
+            }
+          } else {
+            // Grounded Quake Stomp
+            p.vel[1] = 11.5;
+            p.grounded = false;
+            this.impactScratch[0] = p.pos[0];
+            this.impactScratch[1] = p.pos[1] + 0.5;
+            this.impactScratch[2] = p.pos[2];
+
+            const stompRes = this.city.applyRadialDamage(
+              this.impactScratch,
+              5.4 + (p.level - 1) * 0.35,
+              2,
+              24 * stats.knockbackMult,
+              p.actorId,
+              'slam',
+              this.state.tick,
+              this.events,
+              this.debris,
+              this.rng,
+              this.queryScratch
+            );
+            if (stompRes.xpEarned > 0) {
+              this.awardXp(stompRes.xpEarned, stompRes.hitCount);
+            }
+
+            this.applyTrafficHit(p.pos[0], p.pos[1] + 0.6, p.pos[2], 5.4, 0, 14, 0);
+
             this.actionEvents.push({
               type: 'slam',
               tick: this.state.tick,
               actorId: p.actorId,
               pos: [p.pos[0], p.pos[1], p.pos[2]],
-              power: 0.45,
+              power: 1,
             });
           }
         } else if (this.punchCooldown <= 0) {
-          this.punchCooldown = 0.24;
+          this.punchCooldown = p.overdriveTimer > 0 ? 0.16 : 0.22;
+
+          if (this.state.tick - this.lastPunchTick <= 54) {
+            p.punchComboStep = (p.punchComboStep + 1) % 3;
+          } else {
+            p.punchComboStep = 0;
+          }
+          this.lastPunchTick = this.state.tick;
+          p.punchAnimTimer = 0.26;
+
           const dirLen =
             Math.sqrt(cmd.dir[0] * cmd.dir[0] + cmd.dir[2] * cmd.dir[2]) || 1;
-          const dx = cmd.dir[0] / dirLen;
-          const dz = cmd.dir[2] / dirLen;
+          const [dx, dz] = this.steerTowardTarget(cmd.dir[0] / dirLen, cmd.dir[2] / dirLen);
           p.yaw = Math.atan2(dx, dz);
-          p.vel[0] = dx * 20 * stats.speedMult;
-          p.vel[2] = dz * 20 * stats.speedMult;
+
+          const isFinisher = p.punchComboStep === 2;
+          const finisherScale = isFinisher ? 1.3 : 1.0;
+
+          p.vel[0] = dx * 22 * stats.speedMult * odSpeedMult;
+          p.vel[2] = dz * 22 * stats.speedMult * odSpeedMult;
+          if (!p.grounded) {
+            p.vel[1] = Math.max(p.vel[1], 4.5);
+          }
 
           this.impactScratch[0] = p.pos[0] + dx * 2.2;
           this.impactScratch[1] = p.pos[1] + 1.25;
@@ -514,9 +986,9 @@ export class Simulation {
 
           const result = this.city.applyRadialDamage(
             this.impactScratch,
-            stats.punchRadius,
-            stats.punchDamage,
-            22 * stats.knockbackMult,
+            stats.punchRadius * finisherScale,
+            isFinisher ? Math.max(2, stats.punchDamage) : stats.punchDamage,
+            23 * stats.knockbackMult * finisherScale,
             p.actorId,
             'punch',
             this.state.tick,
@@ -530,12 +1002,32 @@ export class Simulation {
             this.awardXp(result.xpEarned, result.hitCount);
           }
 
+          this.applyTrafficHit(
+            this.impactScratch[0],
+            this.impactScratch[1],
+            this.impactScratch[2],
+            stats.punchRadius * finisherScale,
+            dx * 26 * stats.knockbackMult,
+            12,
+            dz * 26 * stats.knockbackMult
+          );
+
+          if (p.overdriveTimer > 0) {
+            this.spawnOverdriveWave(
+              this.impactScratch[0],
+              this.impactScratch[1],
+              this.impactScratch[2],
+              dx,
+              dz
+            );
+          }
+
           this.actionEvents.push({
             type: 'punch',
             tick: this.state.tick,
             actorId: p.actorId,
             pos: [this.impactScratch[0], this.impactScratch[1], this.impactScratch[2]],
-            power: 1,
+            power: isFinisher ? 1.35 : 1,
           });
         }
         break;
@@ -543,10 +1035,9 @@ export class Simulation {
     }
   }
 
-  private performDashSmash(): void {
+  private performPropSmash(radius: number, includeCars: boolean): void {
     const p = this.state.player;
     const stats = getHeroLevelStats(p.level);
-    const radius = 1.55 + Math.min(0.8, (p.level - 1) * 0.1);
     const count = this.city.queryAABB(
       p.pos[0] - radius,
       p.pos[2] - radius,
@@ -556,12 +1047,12 @@ export class Simulation {
     );
 
     const heroMinY = p.pos[1] - 0.1;
-    const heroMaxY = p.pos[1] + HERO_HEIGHT + 0.3;
+    const heroMaxY = p.pos[1] + HERO_HEIGHT + 0.35;
 
     for (let i = 0; i < count; i++) {
       const cid = this.queryScratch[i];
       const kind = this.city.kind[cid] as CellKindValue;
-      if (!isDashSmashable(kind)) continue;
+      if (!isPropSmashable(kind, includeCars)) continue;
 
       const cMinY = this.city.cy[cid] - this.city.hy[cid];
       const cMaxY = this.city.cy[cid] + this.city.hy[cid];
@@ -575,9 +1066,9 @@ export class Simulation {
         cid,
         2,
         this.impactScratch,
-        p.vel[0] * 0.75 * stats.knockbackMult,
-        8 * stats.knockbackMult,
-        p.vel[2] * 0.75 * stats.knockbackMult,
+        p.vel[0] * 0.78 * stats.knockbackMult,
+        8.5 * stats.knockbackMult,
+        p.vel[2] * 0.78 * stats.knockbackMult,
         p.actorId,
         'punch',
         this.state.tick,
@@ -622,16 +1113,25 @@ export class Simulation {
   private integratePlayer(): void {
     const p = this.state.player;
     const stats = getHeroLevelStats(p.level);
+    const odSpeedMult = p.overdriveTimer > 0 ? 1.32 : 1.0;
 
     if (p.dashTimer > 0) {
       p.dashTimer = Math.max(0, p.dashTimer - FIXED_DT);
-      this.performDashSmash();
+      this.performPropSmash(1.65, true);
+      this.applyTrafficHit(p.pos[0], p.pos[1] + 0.8, p.pos[2], 1.8, p.vel[0] * 0.8, 10, p.vel[2] * 0.8);
+    } else if (p.overdriveTimer > 0) {
+      this.performPropSmash(1.45, true);
+      this.applyTrafficHit(p.pos[0], p.pos[1] + 0.8, p.pos[2], 1.6, p.vel[0] * 0.8, 10, p.vel[2] * 0.8);
+    } else if (Math.hypot(p.vel[0], p.vel[2]) >= 18.5) {
+      // Sprint plow-through lightweight 1-HP props & glass
+      this.performPropSmash(1.25, false);
     }
 
     const chargeScale = p.grounded && this.moveJumpCharging ? 0.72 : 1.0;
     const maxSpeed =
       (this.moveSprint ? HERO_SPRINT_SPEED : HERO_BASE_SPEED) *
       stats.speedMult *
+      odSpeedMult *
       chargeScale;
     const accel = p.grounded ? HERO_GROUND_ACCEL : HERO_AIR_ACCEL;
 
@@ -654,7 +1154,6 @@ export class Simulation {
     p.pos[1] += p.vel[1] * FIXED_DT;
     p.pos[2] += p.vel[2] * FIXED_DT;
 
-    // Resolve floor height from asphalt + raised sidewalks
     let floorY = 0;
     const slabs = this.city.sidewalks;
     for (let i = 0; i < slabs.length; i++) {
@@ -686,7 +1185,6 @@ export class Simulation {
     p.wallNormal[1] = 0;
     p.wallNormal[2] = 0;
 
-    // Resolve AABB collisions against city cells (2 passes for crisp corners)
     for (let pass = 0; pass < 2; pass++) {
       const count = this.city.queryAABB(
         p.pos[0] - HERO_HALF_WIDTH - 0.15,
@@ -744,7 +1242,6 @@ export class Simulation {
         const absX = Math.abs(minPenX);
         const absZ = Math.abs(minPenZ);
 
-        // Smooth step-up / landing onto roofs, cars, benches, etc.
         if (penPosY <= 0.65 && p.vel[1] <= 0.5) {
           p.pos[1] = cMaxY;
           p.vel[1] = 0;
@@ -779,7 +1276,6 @@ export class Simulation {
       }
     }
 
-    // Wall-keepalive proximity probe so parallel wall-runs don't flicker across cell seams
     if (!landedOnSurface && !p.onWall && !p.isSlamming) {
       const probeMargin = 0.28;
       const probeCount = this.city.queryAABB(
@@ -822,7 +1318,6 @@ export class Simulation {
       p.onWall = false;
     }
 
-    // Wall-slide damping & tangential wall-running
     if (p.onWall && !p.grounded && !p.isSlamming) {
       if (!wasOnWall && p.vel[1] < 0) {
         p.vel[1] *= 0.35;
@@ -841,7 +1336,7 @@ export class Simulation {
       if (tanLen > 0.25) {
         const tx = tanX / tanLen;
         const tz = tanZ / tanLen;
-        const runSpeed = 19.5 * stats.speedMult;
+        const runSpeed = 19.5 * stats.speedMult * odSpeedMult;
         p.vel[0] += (tx * runSpeed - p.vel[0]) * 0.28;
         p.vel[2] += (tz * runSpeed - p.vel[2]) * 0.28;
         p.yaw = Math.atan2(tx, tz);
@@ -853,7 +1348,6 @@ export class Simulation {
 
     p.canWallKick = !p.grounded && (p.onWall || this.wallCoyoteTimer > 0);
 
-    // Trigger Meteor Slam shockwave on landing
     if (p.grounded && p.isSlamming) {
       p.isSlamming = false;
 
@@ -861,9 +1355,10 @@ export class Simulation {
       this.impactScratch[1] = p.pos[1] + 0.6;
       this.impactScratch[2] = p.pos[2];
 
+      const slamRadius = stats.slamRadius * (p.overdriveTimer > 0 ? 1.25 : 1.0);
       const result = this.city.applyRadialDamage(
         this.impactScratch,
-        stats.slamRadius,
+        slamRadius,
         3,
         28 * stats.knockbackMult,
         p.actorId,
@@ -878,6 +1373,8 @@ export class Simulation {
         this.awardXp(result.xpEarned, result.hitCount);
       }
 
+      this.applyTrafficHit(p.pos[0], p.pos[1] + 0.6, p.pos[2], slamRadius, 0, 18, 0);
+
       this.actionEvents.push({
         type: 'slam',
         tick: this.state.tick,
@@ -887,7 +1384,6 @@ export class Simulation {
       });
     }
 
-    // Clamp to outer avenue perimeter
     if (p.pos[0] > ARENA_HALF_EXTENT) {
       p.pos[0] = ARENA_HALF_EXTENT;
       p.vel[0] = 0;
@@ -905,10 +1401,6 @@ export class Simulation {
     }
   }
 
-  /**
-   * Computes highest solid surface height directly beneath (x, z) at or below maxY.
-   * Used by renderer for crisp fake blob shadow and charge-ring projection.
-   */
   getGroundHeightAt(x: number, z: number, maxY: number): number {
     let bestY = 0;
     const slabs = this.city.sidewalks;
