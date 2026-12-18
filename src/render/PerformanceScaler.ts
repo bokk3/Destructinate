@@ -9,9 +9,13 @@ const SAMPLE_WINDOW = 60;
 export function computeSafeDpr(rawDpr: number, width: number, height: number): number {
   const safeW = Math.max(1, width);
   const safeH = Math.max(1, height);
-  const capped = Math.min(Math.max(1, rawDpr || 1), MAX_DPR);
+  const native = Math.max(1, rawDpr || 1);
+  const capped = Math.min(native, MAX_DPR);
   const maxByPixels = Math.sqrt(MAX_FRAMEBUFFER_PIXELS / (safeW * safeH));
-  return Number(Math.max(1.0, Math.min(capped, maxByPixels)).toFixed(2));
+  if (capped <= maxByPixels) {
+    return capped;
+  }
+  return Number(Math.max(1.0, maxByPixels).toFixed(3));
 }
 
 export class PerformanceScaler {

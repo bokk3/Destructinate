@@ -2,9 +2,9 @@ export const SIM_TICK_RATE = 60;
 export const FIXED_DT = 1 / SIM_TICK_RATE;
 export const MAX_ACCUMULATOR = 0.1; // Max 6 catch-up ticks per frame
 
-export const MAX_DPR = 1.75;
-export const MAX_FRAMEBUFFER_PIXELS = 4_500_000;
-export const TARGET_MAX_FRAME_MS = 20;
+export const MAX_DPR = 2.0;
+export const MAX_FRAMEBUFFER_PIXELS = 6_200_000;
+export const TARGET_MAX_FRAME_MS = 22;
 export const MAX_ACTIVE_DEBRIS = 1200;
 export const MAX_DRAW_CALLS_BUDGET = 40;
 

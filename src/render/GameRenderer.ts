@@ -162,24 +162,25 @@ export class GameRenderer {
     this.renderer.setClearColor(0x1b6ca8, 1);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.shadowMap.enabled = false;
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0x7ac7f0, 0.0017);
+    // Distant-only linear fog keeps foreground 0..115m razor-sharp with zero contrast washout
+    this.scene.fog = new THREE.Fog(0x7ac7f0, 115, 370);
 
     this.camera = new THREE.PerspectiveCamera(BASE_FOV, initW / initH, 0.2, 750);
     this.camera.position.set(0, 8.5, 14.5);
 
-    // 3-Light Golden-Hour + Cool-Cyan Rim Superhero Lighting Rig
-    const hemi = new THREE.HemisphereLight(0xaeeeff, 0x2b2242, 1.15);
+    // Crisp 3-Light Golden-Hour + Cool-Cyan Rim Superhero Lighting Rig
+    const hemi = new THREE.HemisphereLight(0xaeeeff, 0x241c38, 0.98);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xfff0d4, 2.08);
+    const sun = new THREE.DirectionalLight(0xfff2da, 2.32);
     sun.position.set(52, 92, -74);
     this.scene.add(sun);
 
-    const cyanRim = new THREE.DirectionalLight(0x38bdf8, 0.78);
+    const cyanRim = new THREE.DirectionalLight(0x38bdf8, 0.85);
     cyanRim.position.set(-55, 48, 68);
     this.scene.add(cyanRim);
 
