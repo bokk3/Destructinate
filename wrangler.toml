@@ -15,6 +15,15 @@ database_name = "destructinate-db"
 database_id = "d220ea55-10bb-46fd-a623-1e42425c2348"
 migrations_dir = "migrations"
 
+[durable_objects]
+bindings = [
+  { name = "PVP_ROOMS", class_name = "PvpRoomRelay" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PvpRoomRelay"]
+
 # Optional Free-Tier KV cache for top leaderboard reads:
 # [[kv_namespaces]]
 # binding = "LEADERBOARD_KV"

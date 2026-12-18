@@ -1,8 +1,18 @@
-import type { D1Database, KVNamespace } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  DurableObjectState,
+  KVNamespace,
+} from '@cloudflare/workers-types';
+
+interface DomDurableObjectNamespace {
+  idFromName(name: string): unknown;
+  get(id: unknown): { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
+}
 
 export interface Env {
   ASSETS: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
   DB: D1Database;
+  PVP_ROOMS?: DomDurableObjectNamespace;
   LEADERBOARD_KV?: KVNamespace;
 }
 
@@ -513,6 +523,532 @@ async function handleGetProfile(playerId: string, env: Env): Promise<Response> {
   return jsonResponse({ profile: row, persisted: true });
 }
 
+// ============================================================================
+// Real-Time 2-4 Player Cloudflare Durable Object Room Relay & Combat Referee
+// ============================================================================
+const PVP_PROTOCOL_VERSION = 1;
+const MAX_TRACKED_DESTROYED_CELLS = 40_000;
+
+interface RelaySessionPeer {
+  ws: WebSocket;
+  peerId: string;
+  slot: number;
+  handle: string;
+  handshakeDone: boolean;
+  hp: number;
+  maxHp: number;
+  invulnUntilMs: number;
+  kos: number;
+  deaths: number;
+  lastHitClaimByTarget: Map<string, number>;
+  lastPose: Record<string, unknown> | null;
+}
+
+interface RelayRosterEntry {
+  peerId: string;
+  handle: string;
+  colorSlot: number;
+  hp: number;
+  maxHp: number;
+  kos: number;
+  deaths: number;
+}
+
+export class PvpRoomRelay {
+  private readonly env: Env;
+  private readonly sessions = new Map<WebSocket, RelaySessionPeer>();
+  private readonly destroyedCellIds = new Set<number>();
+
+  private roomCode = '';
+  private roomId = '';
+  private worldSeed = 20260405;
+  private maxPlayers = 4;
+  private targetKos = 5;
+  private matchWinnerId: string | null = null;
+  private initialized = false;
+
+  constructor(_state: DurableObjectState, env: Env) {
+    this.env = env;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const upgrade = request.headers.get('Upgrade');
+    if (!upgrade || upgrade.toLowerCase() !== 'websocket') {
+      return jsonResponse({
+        ok: true,
+        activePlayers: this.getHandshakedCount(),
+        maxPlayers: this.maxPlayers,
+        roomCode: this.roomCode,
+      });
+    }
+
+    const url = new URL(request.url);
+    const mode = url.searchParams.get('mode') === 'host' ? 'host' : 'join';
+    const rawCode = (url.searchParams.get('code') || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^dst3d-/, '')
+      .replace(/[^a-z0-9]/g, '');
+    const cleanCode = rawCode.slice(0, 20) || 'arena';
+
+    const rawPeerId = (url.searchParams.get('peerId') || '').trim().toLowerCase();
+    const peerId = PVP_PEER_PATTERN.test(rawPeerId)
+      ? rawPeerId
+      : `dst3d-${Math.random().toString(36).slice(2, 8)}`;
+
+    const WebSocketPairCtor = (
+      globalThis as unknown as {
+        WebSocketPair: new () => { 0: WebSocket; 1: WebSocket };
+      }
+    ).WebSocketPair;
+    const pair = new WebSocketPairCtor();
+    const clientWs = pair[0];
+    const serverWs = pair[1];
+    (serverWs as unknown as { accept(): void }).accept();
+
+    // Reject joiners if no active room exists yet in this Durable Object
+    if (mode === 'join' && (!this.initialized || this.sessions.size === 0)) {
+      this.safeSend(serverWs, {
+        type: 'ROOM_FULL',
+        reason: 'Room closed or expired',
+      });
+      try {
+        serverWs.close(1000, 'Room inactive');
+      } catch {
+        // ignore
+      }
+      void this.deleteRoomFromD1(`dst3d-${cleanCode}`);
+      return new Response(null, { status: 101, webSocket: clientWs } as ResponseInit);
+    }
+
+    if (mode === 'host' || !this.initialized || this.sessions.size === 0) {
+      const seedParam = Number(url.searchParams.get('seed'));
+      const maxParam = Number(url.searchParams.get('maxPlayers'));
+      const kosParam = Number(url.searchParams.get('targetKos'));
+
+      this.roomCode = cleanCode.toUpperCase();
+      this.roomId = `dst3d-${cleanCode}`;
+      if (this.sessions.size === 0) {
+        this.worldSeed =
+          Number.isFinite(seedParam) && seedParam > 0 ? seedParam >>> 0 : 20260405;
+        this.maxPlayers = Math.max(2, Math.min(4, Number.isFinite(maxParam) ? maxParam : 4));
+        this.targetKos = ALLOWED_TARGET_KOS.includes(kosParam) ? kosParam : 5;
+        this.matchWinnerId = null;
+        this.destroyedCellIds.clear();
+        const preDestroyed = url.searchParams.get('destroyed');
+        if (preDestroyed) {
+          for (const part of preDestroyed.split(',')) {
+            const cid = Number(part);
+            if (Number.isInteger(cid) && cid >= 0 && this.destroyedCellIds.size < MAX_TRACKED_DESTROYED_CELLS) {
+              this.destroyedCellIds.add(cid);
+            }
+          }
+        }
+      }
+      this.initialized = true;
+    }
+
+    // Deduplicate same peerId reconnecting
+    for (const [oldWs, existing] of this.sessions.entries()) {
+      if (existing.peerId === peerId) {
+        this.sessions.delete(oldWs);
+        try {
+          oldWs.close(1000, 'Reconnected');
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const freeSlot = this.pickFreeSlot();
+    if (freeSlot === null) {
+      this.safeSend(serverWs, {
+        type: 'ROOM_FULL',
+        reason: `Room full (${this.maxPlayers}/${this.maxPlayers})`,
+      });
+      try {
+        serverWs.close(1000, 'Room full');
+      } catch {
+        // ignore
+      }
+      return new Response(null, { status: 101, webSocket: clientWs } as ResponseInit);
+    }
+
+    const session: RelaySessionPeer = {
+      ws: serverWs,
+      peerId,
+      slot: freeSlot,
+      handle: `Hero-${freeSlot + 1}`,
+      handshakeDone: false,
+      hp: 100,
+      maxHp: 100,
+      invulnUntilMs: Date.now() + 2400,
+      kos: 0,
+      deaths: 0,
+      lastHitClaimByTarget: new Map(),
+      lastPose: null,
+    };
+    this.sessions.set(serverWs, session);
+
+    serverWs.addEventListener('message', (ev: MessageEvent) => {
+      try {
+        const text = typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data as ArrayBuffer);
+        const msg = JSON.parse(text) as Record<string, unknown>;
+        if (!msg || typeof msg.type !== 'string') return;
+        this.handleMessage(session, msg);
+      } catch {
+        // ignore malformed packet
+      }
+    });
+
+    const onDisconnect = () => {
+      if (!this.sessions.has(serverWs)) return;
+      this.sessions.delete(serverWs);
+      if (this.sessions.size === 0) {
+        this.initialized = false;
+        this.destroyedCellIds.clear();
+        void this.deleteRoomFromD1(this.roomId);
+      } else {
+        this.broadcastRoster();
+        void this.syncRoomCountToD1();
+      }
+    };
+
+    serverWs.addEventListener('close', onDisconnect);
+    serverWs.addEventListener('error', onDisconnect);
+
+    return new Response(null, { status: 101, webSocket: clientWs } as ResponseInit);
+  }
+
+  private pickFreeSlot(): number | null {
+    const used = new Set<number>();
+    for (const s of this.sessions.values()) {
+      used.add(s.slot);
+    }
+    for (let i = 0; i < this.maxPlayers; i++) {
+      if (!used.has(i)) return i;
+    }
+    return null;
+  }
+
+  private getHandshakedCount(): number {
+    let count = 0;
+    for (const s of this.sessions.values()) {
+      if (s.handshakeDone) count += 1;
+    }
+    return count;
+  }
+
+  private buildRoster(): RelayRosterEntry[] {
+    const list: RelayRosterEntry[] = [];
+    for (const s of this.sessions.values()) {
+      if (!s.handshakeDone) continue;
+      list.push({
+        peerId: s.peerId,
+        handle: s.handle,
+        colorSlot: s.slot,
+        hp: s.hp,
+        maxHp: s.maxHp,
+        kos: s.kos,
+        deaths: s.deaths,
+      });
+    }
+    list.sort((a, b) => a.colorSlot - b.colorSlot);
+    return list;
+  }
+
+  private safeSend(ws: WebSocket, payload: unknown): void {
+    try {
+      ws.send(typeof payload === 'string' ? payload : JSON.stringify(payload));
+    } catch {
+      // ignore closing socket
+    }
+  }
+
+  private broadcastAll(payload: unknown, excludeWs?: WebSocket): void {
+    const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    for (const [ws, s] of this.sessions.entries()) {
+      if (!s.handshakeDone || ws === excludeWs) continue;
+      try {
+        ws.send(serialized);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private broadcastRoster(): void {
+    const roster = this.buildRoster();
+    this.broadcastAll({
+      type: 'ROSTER_SYNC',
+      roster,
+      targetKos: this.targetKos,
+      maxPlayers: this.maxPlayers,
+      matchWinnerId: this.matchWinnerId,
+    });
+  }
+
+  private handleMessage(sender: RelaySessionPeer, msg: Record<string, unknown>): void {
+    const type = msg.type;
+
+    if (type === 'PING') {
+      this.safeSend(sender.ws, { type: 'PONG', t: Number(msg.t) || 0 });
+      return;
+    }
+
+    if (type === 'HANDSHAKE') {
+      if (Number(msg.protocolVersion) !== PVP_PROTOCOL_VERSION) {
+        this.safeSend(sender.ws, {
+          type: 'VERSION_MISMATCH',
+          reason: 'Version mismatch — refresh the page to update Destructinate',
+        });
+        try {
+          sender.ws.close(1000, 'Version mismatch');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      const wasHandshaked = sender.handshakeDone;
+      sender.handle = clampText(msg.username, `Hero-${sender.slot + 1}`, 20);
+      sender.handshakeDone = true;
+      if (!wasHandshaked) {
+        sender.invulnUntilMs = Date.now() + 2400;
+      }
+
+      const roster = this.buildRoster();
+      this.safeSend(sender.ws, {
+        type: 'WELCOME',
+        protocolVersion: PVP_PROTOCOL_VERSION,
+        roomCode: this.roomCode,
+        worldSeed: this.worldSeed,
+        targetKos: this.targetKos,
+        maxPlayers: this.maxPlayers,
+        assignedSlot: sender.slot,
+        destroyedCellIds: Array.from(this.destroyedCellIds),
+        roster,
+        matchWinnerId: this.matchWinnerId,
+      });
+
+      // Immediately push every existing player's latest pose so newcomers see everyone right away
+      for (const other of this.sessions.values()) {
+        if (other !== sender && other.handshakeDone && other.lastPose) {
+          this.safeSend(sender.ws, {
+            type: 'POSE',
+            pose: { ...other.lastPose, id: other.peerId, hp: other.hp },
+          });
+        }
+      }
+
+      this.broadcastRoster();
+      void this.syncRoomCountToD1();
+      return;
+    }
+
+    if (!sender.handshakeDone) return;
+
+    if (type === 'POSE') {
+      const rawPose = msg.pose;
+      if (!rawPose || typeof rawPose !== 'object') return;
+      const pose = {
+        ...(rawPose as Record<string, unknown>),
+        id: sender.peerId,
+        hp: sender.hp,
+      };
+      sender.lastPose = pose;
+      this.broadcastAll({ type: 'POSE', pose }, sender.ws);
+      return;
+    }
+
+    if (type === 'WORLD_RADIAL') {
+      if (Array.isArray(msg.cids)) {
+        for (let i = 0; i < msg.cids.length && i < 600; i++) {
+          const cid = Number(msg.cids[i]);
+          if (
+            Number.isInteger(cid) &&
+            cid >= 0 &&
+            this.destroyedCellIds.size < MAX_TRACKED_DESTROYED_CELLS
+          ) {
+            this.destroyedCellIds.add(cid);
+          }
+        }
+      }
+      this.broadcastAll(
+        {
+          type: 'WORLD_RADIAL',
+          id: sender.peerId,
+          pos: msg.pos,
+          r: msg.r,
+          dmg: msg.dmg,
+          imp: msg.imp,
+          dt: msg.dt,
+        },
+        sender.ws
+      );
+      return;
+    }
+
+    if (type === 'HIT_CLAIM') {
+      this.resolveHitClaim(sender, msg);
+      return;
+    }
+
+    if (type === 'PVP_RESPAWN') {
+      sender.hp = sender.maxHp;
+      sender.invulnUntilMs = Date.now() + 2200;
+      if (sender.lastPose && Array.isArray(msg.pos) && msg.pos.length === 3) {
+        sender.lastPose = { ...sender.lastPose, p: msg.pos, hp: sender.maxHp, ko: 0, inv: 2.2 };
+      }
+      this.broadcastAll(
+        {
+          type: 'PVP_RESPAWN',
+          actorId: sender.peerId,
+          pos: msg.pos,
+          hp: sender.maxHp,
+        },
+        sender.ws
+      );
+      this.broadcastRoster();
+      return;
+    }
+
+    if (type === 'REMATCH_REQ') {
+      let lowestSlot = 99;
+      for (const s of this.sessions.values()) {
+        if (s.handshakeDone && s.slot < lowestSlot) lowestSlot = s.slot;
+      }
+      if (sender.slot !== lowestSlot && this.matchWinnerId === null) return;
+
+      const nextSeed = (Number(msg.worldSeed) >>> 0) || ((Date.now() ^ 0x9e3779b9) >>> 0);
+      this.worldSeed = nextSeed;
+      this.matchWinnerId = null;
+      this.destroyedCellIds.clear();
+
+      for (const s of this.sessions.values()) {
+        s.hp = 100;
+        s.kos = 0;
+        s.deaths = 0;
+        s.invulnUntilMs = Date.now() + 2400;
+        s.lastPose = null;
+      }
+
+      const roster = this.buildRoster();
+      this.broadcastAll({
+        type: 'PVP_REMATCH',
+        worldSeed: this.worldSeed,
+        targetKos: this.targetKos,
+        roster,
+      });
+      this.broadcastRoster();
+    }
+  }
+
+  private resolveHitClaim(attacker: RelaySessionPeer, msg: Record<string, unknown>): void {
+    if (this.matchWinnerId) return;
+    const targetId = typeof msg.targetId === 'string' ? msg.targetId : '';
+    if (!targetId || targetId === attacker.peerId) return;
+
+    let target: RelaySessionPeer | null = null;
+    for (const s of this.sessions.values()) {
+      if (s.handshakeDone && s.peerId === targetId) {
+        target = s;
+        break;
+      }
+    }
+    if (!target) return;
+
+    const now = Date.now();
+    const lastHit = attacker.lastHitClaimByTarget.get(targetId) ?? 0;
+    if (now - lastHit < 90) return;
+    attacker.lastHitClaimByTarget.set(targetId, now);
+
+    if (target.hp <= 0 || now < target.invulnUntilMs) return;
+
+    const damage = Math.max(1, Math.min(45, Math.round(Number(msg.damage) || 10)));
+    const rawImp = Array.isArray(msg.impulse) ? msg.impulse : [0, 8, 0];
+    const clampComp = (v: unknown) => {
+      const n = Number(v);
+      return Math.max(-55, Math.min(55, Number.isFinite(n) ? n : 0));
+    };
+    const impulse: [number, number, number] = [
+      clampComp(rawImp[0]),
+      clampComp(rawImp[1]),
+      clampComp(rawImp[2]),
+    ];
+    const rawPos = Array.isArray(msg.impactPos) ? msg.impactPos : [0, 1, 0];
+    const impactPos: [number, number, number] = [
+      Number(rawPos[0]) || 0,
+      Number(rawPos[1]) || 0,
+      Number(rawPos[2]) || 0,
+    ];
+    const move = typeof msg.move === 'string' ? msg.move : 'punch';
+
+    target.hp = Math.max(0, target.hp - damage);
+    this.broadcastAll({
+      type: 'PVP_DAMAGE',
+      attackerId: attacker.peerId,
+      targetId: target.peerId,
+      damage,
+      newHp: target.hp,
+      impulse,
+      impactPos,
+      move,
+    });
+
+    if (target.hp === 0) {
+      target.deaths += 1;
+      attacker.kos += 1;
+      this.broadcastAll({
+        type: 'PVP_KO',
+        attackerId: attacker.peerId,
+        attackerName: attacker.handle,
+        targetId: target.peerId,
+        targetName: target.handle,
+        attackerKos: attacker.kos,
+        targetDeaths: target.deaths,
+        impactPos,
+      });
+
+      if (attacker.kos >= this.targetKos) {
+        this.matchWinnerId = attacker.peerId;
+        this.broadcastAll({
+          type: 'PVP_MATCH_OVER',
+          winnerId: attacker.peerId,
+          winnerName: attacker.handle,
+          winnerSlot: attacker.slot,
+          roster: this.buildRoster(),
+        });
+      }
+      this.broadcastRoster();
+    }
+  }
+
+  private async syncRoomCountToD1(): Promise<void> {
+    if (!this.roomId) return;
+    try {
+      const count = Math.max(1, this.getHandshakedCount());
+      const st = count >= this.maxPlayers ? 'full' : count > 1 ? 'playing' : 'waiting';
+      await this.env.DB.prepare(
+        'UPDATE pvp_rooms SET player_count = ?, status = ?, last_seen = ? WHERE room_id = ?'
+      )
+        .bind(count, st, Date.now(), this.roomId)
+        .run();
+    } catch {
+      // best effort
+    }
+  }
+
+  private async deleteRoomFromD1(roomId: string): Promise<void> {
+    if (!roomId) return;
+    try {
+      await this.env.DB.prepare('DELETE FROM pvp_rooms WHERE room_id = ?').bind(roomId).run();
+    } catch {
+      // best effort
+    }
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -526,6 +1062,27 @@ export default {
       try {
         if (pathname === '/api/health' && request.method === 'GET') {
           return jsonResponse({ ok: true, timestamp: Date.now() });
+        }
+
+        // Real-time WebSocket room relay via Cloudflare Durable Object: /api/room/:code/ws
+        if (pathname.startsWith('/api/room/') && pathname.endsWith('/ws')) {
+          if (!env.PVP_ROOMS) {
+            return jsonResponse({ error: 'Room relay unavailable' }, 503);
+          }
+          const middle = pathname.slice('/api/room/'.length, -'/ws'.length);
+          const cleanCode = decodeURIComponent(middle)
+            .trim()
+            .toLowerCase()
+            .replace(/^dst3d-/, '')
+            .replace(/[^a-z0-9]/g, '');
+          if (cleanCode.length < 3 || cleanCode.length > 20) {
+            return jsonResponse({ error: 'Invalid room code' }, 400);
+          }
+          const id = env.PVP_ROOMS.idFromName(cleanCode);
+          const stub = env.PVP_ROOMS.get(id);
+          const doUrl = new URL(request.url);
+          doUrl.searchParams.set('code', cleanCode);
+          return stub.fetch(new Request(doUrl.toString(), request));
         }
 
         if (pathname === '/api/presence') {

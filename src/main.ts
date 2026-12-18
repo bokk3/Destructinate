@@ -118,6 +118,9 @@ function main(): void {
   const tickCommands: PlayerCommand[] = [];
   const frameDestructionEvents: DestructionEvent[] = [];
   const frameActionEvents: HeroActionEvent[] = [];
+  const pendingRemoteDestructionEvents: DestructionEvent[] = [];
+  const shatteredIdsScratch: number[] = [];
+  const seenFirstPoseIds = new Set<string>();
 
   let hitStopMs = 0;
   let accumulator = 0;
@@ -140,6 +143,31 @@ function main(): void {
     hp: 100,
     inv: 0,
     ko: 0,
+  };
+
+  const sendImmediatePose = (): void => {
+    if (!pvp.inMatch) return;
+    const p = sim.state.player;
+    outboundPose.id = pvp.localPeerId;
+    outboundPose.p[0] = p.pos[0];
+    outboundPose.p[1] = p.pos[1];
+    outboundPose.p[2] = p.pos[2];
+    outboundPose.v[0] = p.vel[0];
+    outboundPose.v[1] = p.vel[1];
+    outboundPose.v[2] = p.vel[2];
+    outboundPose.y = p.yaw;
+    outboundPose.f =
+      (p.grounded ? 1 : 0) | (p.onWall ? 2 : 0) | (p.isSlamming ? 4 : 0);
+    outboundPose.jc = p.jumpCharge;
+    outboundPose.ju = p.jumpsUsed;
+    outboundPose.ps = p.punchComboStep;
+    outboundPose.pt = p.punchAnimTimer;
+    outboundPose.dt = p.dashTimer;
+    outboundPose.ot = p.overdriveTimer;
+    outboundPose.hp = p.hp;
+    outboundPose.inv = p.invulnTimer;
+    outboundPose.ko = p.koRespawnTimer;
+    pvp.sendPose(outboundPose);
   };
 
   const makeFreshSeed = (): number => {
@@ -212,6 +240,8 @@ function main(): void {
         if (status === 'disconnected') {
           latestRoster = [];
           wasLocalKo = false;
+          seenFirstPoseIds.clear();
+          pendingRemoteDestructionEvents.length = 0;
           sim.clearRemotePlayers();
           sim.state.player.colorSlot = 0;
           sim.state.player.hp = 100;
@@ -225,6 +255,8 @@ function main(): void {
       onWelcome: (msg) => {
         currentSeed = msg.worldSeed >>> 0;
         currentRunId = generateSafeId();
+        seenFirstPoseIds.clear();
+        pendingRemoteDestructionEvents.length = 0;
         transport.dispose();
         transport = new LocalLoopbackTransport(currentSeed, 'hero-local');
         sim = new Simulation(transport.worldSeed, transport.localActorId, 'sandbox');
@@ -238,9 +270,15 @@ function main(): void {
         hud.showPublicToast(`JOINED ROOM ${msg.roomCode}!`);
         hitStopMs = 0;
         accumulator = 0;
+        sendImmediatePose();
       },
       onRosterSync: (roster) => {
+        const prevRemoteCount = sim.remotePlayers.length;
         syncRemoteRosterToSim(roster);
+        // Push our exact live pose immediately whenever a challenger joins (even if our tab is unfocused)
+        if (sim.remotePlayers.length >= prevRemoteCount && pvp.inMatch) {
+          sendImmediatePose();
+        }
       },
       onRemotePose: (pose) => {
         let rp = null;
@@ -273,6 +311,11 @@ function main(): void {
           });
         }
 
+        const isFirstPose = !seenFirstPoseIds.has(pose.id);
+        if (isFirstPose) {
+          seenFirstPoseIds.add(pose.id);
+        }
+
         const jumpDistSq =
           (pose.p[0] - rp.pos[0]) * (pose.p[0] - rp.pos[0]) +
           (pose.p[1] - rp.pos[1]) * (pose.p[1] - rp.pos[1]) +
@@ -281,13 +324,14 @@ function main(): void {
         rp.targetPos[0] = pose.p[0];
         rp.targetPos[1] = pose.p[1];
         rp.targetPos[2] = pose.p[2];
-        if (jumpDistSq > 40 * 40) {
+        if (isFirstPose || jumpDistSq > 40 * 40) {
           rp.pos[0] = pose.p[0];
           rp.pos[1] = pose.p[1];
           rp.pos[2] = pose.p[2];
           rp.prevPos[0] = pose.p[0];
           rp.prevPos[1] = pose.p[1];
           rp.prevPos[2] = pose.p[2];
+          rp.yaw = pose.y;
         }
         rp.vel[0] = pose.v[0];
         rp.vel[1] = pose.v[1];
@@ -307,7 +351,24 @@ function main(): void {
         rp.koRespawnTimer = pose.ko;
       },
       onRemoteWorldRadial: (msg) => {
-        sim.applyRemoteWorldRadial(msg.id, msg.pos, msg.r, msg.dmg, msg.imp, msg.dt);
+        const beforeLen = sim.events.length;
+        const hits = sim.applyRemoteWorldRadial(msg.id, msg.pos, msg.r, msg.dmg, msg.imp, msg.dt);
+        for (
+          let i = beforeLen;
+          i < sim.events.length && pendingRemoteDestructionEvents.length < 256;
+          i++
+        ) {
+          pendingRemoteDestructionEvents.push(sim.events[i]);
+        }
+        if (hits > 0 || msg.dt === 'slam') {
+          renderer.queueRemoteActionEvent({
+            type: msg.dt === 'wallkick' ? 'wallkick' : msg.dt === 'punch' ? 'punch' : 'slam',
+            tick: sim.state.tick,
+            actorId: msg.id,
+            pos: [msg.pos[0], msg.pos[1], msg.pos[2]],
+            power: msg.r >= 7 ? 1.2 : 0.95,
+          });
+        }
       },
       onPvpDamage: (msg) => {
         hud.spawnCombatPopup(
@@ -415,6 +476,8 @@ function main(): void {
       onRematch: (msg) => {
         currentSeed = msg.worldSeed >>> 0;
         currentRunId = generateSafeId();
+        seenFirstPoseIds.clear();
+        pendingRemoteDestructionEvents.length = 0;
         transport.dispose();
         transport = new LocalLoopbackTransport(currentSeed, 'hero-local');
         sim = new Simulation(transport.worldSeed, transport.localActorId, 'sandbox');
@@ -427,6 +490,7 @@ function main(): void {
         hud.showPublicToast('NEW ARENA REMATCH — FIGHT!');
         hitStopMs = 0;
         accumulator = 0;
+        sendImmediatePose();
       },
       onPingUpdated: (pingMs) => {
         hud.updatePvpPing(pingMs);
@@ -488,21 +552,27 @@ function main(): void {
       getLatestSim: () => sim,
       onPvpQuickMatch: async (onStatus, isCancelled) => {
         sim.setMode('sandbox');
+        sim.state.player.hp = sim.state.player.maxHp;
+        sim.state.player.kos = 0;
+        sim.state.player.deaths = 0;
         await pvp.quickMatch(onStatus, isCancelled);
-        if (pvp.inMatch && pvp.role === 'HOST') {
-          sim.spawnLocalAtSlot(0, true);
+        if (pvp.inMatch) {
+          sim.state.player.colorSlot = pvp.assignedSlot;
+          sendImmediatePose();
         }
       },
       onPvpCreatePublicRoom: async (roomName, maxPlayers, targetKos) => {
         sim.setMode('sandbox');
         const code = await pvp.createLobbyRoom(roomName, maxPlayers, targetKos, false);
-        sim.spawnLocalAtSlot(0, true);
+        sim.spawnLocalAtSlot(pvp.assignedSlot, true);
+        sendImmediatePose();
         return code;
       },
       onPvpCreatePrivateRoom: async () => {
         sim.setMode('sandbox');
         const code = await pvp.createLobbyRoom(`${api.getHandle()}'s Private Room`, 4, 5, false);
-        sim.spawnLocalAtSlot(0, true);
+        sim.spawnLocalAtSlot(pvp.assignedSlot, true);
+        sendImmediatePose();
         return code;
       },
       onPvpJoinCode: async (code) => {
@@ -558,6 +628,23 @@ function main(): void {
   let lastTimeMs = performance.now();
   let frameCounter = 0;
 
+  // Background-tab keepalive so hidden tabs keep stepping timers/respawns & relaying poses at 10Hz
+  window.setInterval(() => {
+    if (!document.hidden || !pvp.inMatch) return;
+    lastTimeMs = performance.now();
+    for (let t = 0; t < 6; t++) {
+      sim.step([]);
+      const isLocalKo = sim.state.player.koRespawnTimer > 0;
+      if (wasLocalKo && !isLocalKo) {
+        const spawnPos = sim.spawnLocalAtSlot(pvp.assignedSlot, false);
+        pvp.sendRespawn(spawnPos);
+      }
+      wasLocalKo = sim.state.player.koRespawnTimer > 0;
+    }
+    sim.interpolateRemotePlayers(0.1);
+    sendImmediatePose();
+  }, 100);
+
   const frame = (nowMs: number): void => {
     const rawDtSec = Math.min((nowMs - lastTimeMs) / 1000, MAX_ACCUMULATOR);
     const frameMs = nowMs - lastTimeMs;
@@ -572,6 +659,12 @@ function main(): void {
 
     frameDestructionEvents.length = 0;
     frameActionEvents.length = 0;
+    if (pendingRemoteDestructionEvents.length > 0) {
+      for (let i = 0; i < pendingRemoteDestructionEvents.length; i++) {
+        frameDestructionEvents.push(pendingRemoteDestructionEvents[i]);
+      }
+      pendingRemoteDestructionEvents.length = 0;
+    }
 
     if (hitStopMs > 0) {
       hitStopMs = Math.max(0, hitStopMs - frameMs);
@@ -591,9 +684,22 @@ function main(): void {
             const hit = sim.pvpHits[i];
             pvp.sendHitClaim(hit.targetId, hit.damage, hit.impulse, hit.impactPos, hit.move);
           }
-          for (let i = 0; i < sim.worldRadials.length; i++) {
-            const rad = sim.worldRadials[i];
-            pvp.sendWorldRadial(rad.pos, rad.radius, rad.maxDamage, rad.baseImpulse, rad.damageType);
+          if (sim.worldRadials.length > 0) {
+            shatteredIdsScratch.length = 0;
+            for (let i = 0; i < sim.events.length && shatteredIdsScratch.length < 450; i++) {
+              shatteredIdsScratch.push(sim.events[i].cellId);
+            }
+            for (let i = 0; i < sim.worldRadials.length; i++) {
+              const rad = sim.worldRadials[i];
+              pvp.sendWorldRadial(
+                rad.pos,
+                rad.radius,
+                rad.maxDamage,
+                rad.baseImpulse,
+                rad.damageType,
+                i === 0 ? shatteredIdsScratch : undefined
+              );
+            }
           }
           const isLocalKo = sim.state.player.koRespawnTimer > 0;
           if (wasLocalKo && !isLocalKo) {
@@ -625,26 +731,7 @@ function main(): void {
       poseSendAccum += rawDtSec;
       if (poseSendAccum >= 0.05) {
         poseSendAccum = 0;
-        outboundPose.id = pvp.localPeerId;
-        outboundPose.p[0] = p.pos[0];
-        outboundPose.p[1] = p.pos[1];
-        outboundPose.p[2] = p.pos[2];
-        outboundPose.v[0] = p.vel[0];
-        outboundPose.v[1] = p.vel[1];
-        outboundPose.v[2] = p.vel[2];
-        outboundPose.y = p.yaw;
-        outboundPose.f =
-          (p.grounded ? 1 : 0) | (p.onWall ? 2 : 0) | (p.isSlamming ? 4 : 0);
-        outboundPose.jc = p.jumpCharge;
-        outboundPose.ju = p.jumpsUsed;
-        outboundPose.ps = p.punchComboStep;
-        outboundPose.pt = p.punchAnimTimer;
-        outboundPose.dt = p.dashTimer;
-        outboundPose.ot = p.overdriveTimer;
-        outboundPose.hp = p.hp;
-        outboundPose.inv = p.invulnTimer;
-        outboundPose.ko = p.koRespawnTimer;
-        pvp.sendPose(outboundPose);
+        sendImmediatePose();
       }
     }
 

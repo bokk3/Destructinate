@@ -97,6 +97,11 @@ export type PvpNetworkMessage =
       dmg: number;
       imp: number;
       dt: 'punch' | 'slam' | 'wallkick';
+      cids?: number[];
+    }
+  | {
+      type: 'REMATCH_REQ';
+      worldSeed: number;
     }
   | {
       type: 'HIT_CLAIM';

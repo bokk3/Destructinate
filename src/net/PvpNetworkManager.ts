@@ -73,11 +73,24 @@ interface HostPeerSlot {
   handshakeDone: boolean;
   lastSeenMs: number;
   lastHitClaimByTarget: Map<string, number>;
+  pendingOut: string[];
   hp: number;
   maxHp: number;
   invulnUntilMs: number;
   kos: number;
   deaths: number;
+}
+
+function ensureDataConnOpen(conn: DataConnection): boolean {
+  const raw = conn as unknown as {
+    open?: boolean;
+    _open?: boolean;
+    dataChannel?: RTCDataChannel;
+  };
+  if (!raw.open && raw.dataChannel && raw.dataChannel.readyState === 'open') {
+    raw._open = true;
+  }
+  return Boolean(raw.open);
 }
 
 function clampText(raw: unknown, fallback: string, maxLen: number): string {
@@ -160,8 +173,16 @@ export class PvpNetworkManager {
   private clientConn: DataConnection | null = null;
   private clientHandshakeDone = false;
   private clientHandshakeTimer: number | null = null;
+  private clientHandshakeRetryTimer: number | null = null;
+  private clientWelcomeResolver: ((ok: boolean) => void) | null = null;
   private clientRosterCount = 1;
   private connectingMutex = false;
+
+  // Cloudflare Edge Durable Object WebSocket Relay (primary real-time transport)
+  private edgeWs: WebSocket | null = null;
+  private usingEdgeRelay = false;
+  private edgeHandshakeDone = false;
+  private edgeIsHostInit = false;
 
   private pingInterval: number | null = null;
   private presenceInterval: number | null = null;
@@ -213,6 +234,20 @@ export class PvpNetworkManager {
 
   setHandle(handle: string): void {
     this.localHandle = clampText(handle, 'HERO', 20);
+    if (this.usingEdgeRelay && this.edgeWs && this.edgeWs.readyState === WebSocket.OPEN && this.inMatch) {
+      try {
+        this.edgeWs.send(
+          JSON.stringify({
+            type: 'HANDSHAKE',
+            username: this.localHandle,
+            protocolVersion: PVP_PROTOCOL_VERSION,
+          })
+        );
+      } catch {
+        // ignore
+      }
+      return;
+    }
     if (this.role === 'HOST' && this.inMatch) {
       this.broadcastRoster();
     }
@@ -224,8 +259,26 @@ export class PvpNetworkManager {
 
   getTotalPlayerCount(): number {
     if (!this.inMatch) return 1;
+    if (this.usingEdgeRelay) return this.clientRosterCount;
     if (this.role === 'HOST') return 1 + this.hostPeers.size;
     return this.clientRosterCount;
+  }
+
+  private ensureLocalIdentity(customCode?: string): string {
+    const cleanCustom = customCode
+      ? customCode.trim().toLowerCase().replace(PEER_PREFIX, '').replace(/[^a-z0-9]/g, '')
+      : '';
+    if (cleanCustom.length >= 3) {
+      const code = cleanCustom.slice(0, 16);
+      this.localPeerId = `${PEER_PREFIX}${code}`;
+      return code;
+    }
+    if (this.localPeerId && this.localPeerId.startsWith(PEER_PREFIX)) {
+      return this.localPeerId.slice(PEER_PREFIX.length);
+    }
+    const randomCode = Math.random().toString(36).substring(2, 7).padEnd(5, 'x');
+    this.localPeerId = `${PEER_PREFIX}${randomCode}`;
+    return randomCode;
   }
 
   // --- Same-browser multi-tab discovery ---
@@ -234,22 +287,34 @@ export class PvpNetworkManager {
     try {
       this.broadcastChannel = new BroadcastChannel('destructinate_p2p_channel');
       this.broadcastChannel.onmessage = (event) => {
-        const data = event.data as { type?: string; peerId?: string } | null;
+        const data = event.data as {
+          type?: string;
+          peerId?: string;
+          roomId?: string;
+          createdAt?: number;
+        } | null;
         if (
-          data?.type !== 'SEARCHING' ||
+          (data?.type !== 'ROOM_READY' && data?.type !== 'SEARCHING') ||
           !this.isSearching ||
-          !this.peer?.open ||
           this.connectingMutex ||
-          this.hostPeers.size > 0 ||
-          this.role === 'CLIENT'
+          this.getTotalPlayerCount() > 1 ||
+          (this.role === 'CLIENT' && this.inMatch)
         ) {
           return;
         }
-        const remotePeerId = data.peerId;
-        if (!remotePeerId || remotePeerId === this.peer.id) return;
-        // Tie-breaker: lexicographically greater peer joins the other as CLIENT
-        if (this.peer.id > remotePeerId) {
-          void this.connectToPeer(remotePeerId);
+        const remoteRoomId = data.roomId || data.peerId;
+        const myId = this.hostedRoomId || this.localPeerId;
+        if (!remoteRoomId || !myId || remoteRoomId === myId) return;
+
+        // Tie-breaker: newer room (or lexicographically greater peerId) joins the older room
+        const remoteCreated = Number(data.createdAt) || 0;
+        const myCreated = this.hostedRoomCreatedAt || Date.now();
+        const shouldJoin =
+          remoteCreated > 0 && this.hostedRoomCreatedAt > 0 && remoteCreated !== myCreated
+            ? myCreated > remoteCreated
+            : myId > remoteRoomId;
+        if (shouldJoin) {
+          void this.connectToPeer(remoteRoomId);
         }
       };
     } catch {
@@ -258,10 +323,13 @@ export class PvpNetworkManager {
   }
 
   private broadcastLocalSearch(): void {
-    if (this.broadcastChannel && this.peer?.open) {
+    const activeId = this.hostedRoomId || this.localPeerId;
+    if (this.broadcastChannel && activeId) {
       this.broadcastChannel.postMessage({
-        type: 'SEARCHING',
-        peerId: this.peer.id,
+        type: this.hostedRoomId ? 'ROOM_READY' : 'SEARCHING',
+        roomId: this.hostedRoomId || undefined,
+        peerId: activeId,
+        createdAt: this.hostedRoomCreatedAt || Date.now(),
         username: this.localHandle,
       });
     }
@@ -375,22 +443,41 @@ export class PvpNetworkManager {
 
   private setupIncomingConnections(peer: Peer): void {
     peer.on('connection', (conn) => {
-      // Only HOST accepts incoming clients
-      if (this.role !== 'HOST' || !this.hostedRoomId) {
-        conn.on('open', () => {
+      // Accept incoming connections when hosting OR actively searching in Quick Match
+      if (this.usingEdgeRelay || this.role !== 'HOST' || (!this.hostedRoomId && !this.isSearching)) {
+        const reject = () => {
+          if (!ensureDataConnOpen(conn)) return;
           try {
             conn.send(JSON.stringify({ type: 'ROOM_FULL', reason: 'Not hosting' }));
           } catch {
             // ignore
           }
-          conn.close();
-        });
+          setTimeout(() => {
+            try {
+              conn.close();
+            } catch {
+              // ignore
+            }
+          }, 80);
+        };
+        if (ensureDataConnOpen(conn)) reject();
+        else conn.on('open', reject);
         return;
+      }
+
+      if (!this.hostedRoomId) {
+        const code = peer.id.replace(PEER_PREFIX, '');
+        this.hostedRoomId = peer.id;
+        this.hostedRoomCode = code.toUpperCase();
+        this.hostedRoomName = `${this.localHandle}'s Arena`;
+        this.hostedRoomCreatedAt = Date.now();
+        this.inMatch = true;
       }
 
       const assignedSlot = this.getFreeSlot();
       if (assignedSlot === null) {
-        conn.on('open', () => {
+        const rejectFull = () => {
+          if (!ensureDataConnOpen(conn)) return;
           try {
             conn.send(
               JSON.stringify({
@@ -408,7 +495,9 @@ export class PvpNetworkManager {
               // ignore
             }
           }, 120);
-        });
+        };
+        if (ensureDataConnOpen(conn)) rejectFull();
+        else conn.on('open', rejectFull);
         return;
       }
 
@@ -421,6 +510,7 @@ export class PvpNetworkManager {
         handshakeDone: false,
         lastSeenMs: Date.now(),
         lastHitClaimByTarget: new Map(),
+        pendingOut: [],
         hp: 100,
         maxHp: 100,
         invulnUntilMs: Date.now() + 2400,
@@ -429,8 +519,24 @@ export class PvpNetworkManager {
       };
       this.hostPeers.set(peerId, slotEntry);
 
+      const flushPending = () => {
+        if (!ensureDataConnOpen(conn) || slotEntry.pendingOut.length === 0) return;
+        const queued = slotEntry.pendingOut.splice(0, slotEntry.pendingOut.length);
+        for (let i = 0; i < queued.length; i++) {
+          try {
+            conn.send(queued[i]);
+          } catch {
+            // ignore
+          }
+        }
+      };
+
+      conn.on('open', flushPending);
+
       conn.on('data', (raw: unknown) => {
         slotEntry.lastSeenMs = Date.now();
+        ensureDataConnOpen(conn);
+        flushPending();
         try {
           const msg = (typeof raw === 'string' ? JSON.parse(raw) : raw) as PvpNetworkMessage;
           if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
@@ -452,7 +558,11 @@ export class PvpNetworkManager {
       };
 
       conn.on('close', onDrop);
-      conn.on('error', onDrop);
+      conn.on('iceStateChanged', (state: RTCIceConnectionState) => {
+        if (state === 'failed' || state === 'closed') {
+          onDrop();
+        }
+      });
     });
   }
 
@@ -485,22 +595,45 @@ export class PvpNetworkManager {
   }
 
   private sendToConn(conn: DataConnection, msg: PvpNetworkMessage): void {
-    if (!conn.open) return;
-    try {
-      conn.send(JSON.stringify(msg));
-    } catch {
-      // ignore
+    const serialized = JSON.stringify(msg);
+    if (ensureDataConnOpen(conn)) {
+      try {
+        conn.send(serialized);
+        return;
+      } catch {
+        // fall through to queue if host slot exists
+      }
+    }
+    const slot = this.hostPeers.get(conn.peer);
+    if (slot && slot.pendingOut.length < 32) {
+      slot.pendingOut.push(serialized);
+      window.setTimeout(() => {
+        if (ensureDataConnOpen(slot.conn) && slot.pendingOut.length > 0) {
+          const queued = slot.pendingOut.splice(0, slot.pendingOut.length);
+          for (let i = 0; i < queued.length; i++) {
+            try {
+              slot.conn.send(queued[i]);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }, 40);
     }
   }
 
   private broadcastAllAsHost(msg: PvpNetworkMessage, excludePeerId?: string): void {
     const serialized = JSON.stringify(msg);
     for (const entry of this.hostPeers.values()) {
-      if (!entry.handshakeDone || entry.peerId === excludePeerId || !entry.conn.open) continue;
-      try {
-        entry.conn.send(serialized);
-      } catch {
-        // ignore
+      if (!entry.handshakeDone || entry.peerId === excludePeerId) continue;
+      if (ensureDataConnOpen(entry.conn)) {
+        try {
+          entry.conn.send(serialized);
+        } catch {
+          // ignore
+        }
+      } else if (msg.type !== 'POSE' && entry.pendingOut.length < 32) {
+        entry.pendingOut.push(serialized);
       }
     }
   }
@@ -529,6 +662,12 @@ export class PvpNetworkManager {
       return;
     }
 
+    if (msg.type === 'PONG') {
+      this.pingMs = Math.max(1, Math.round(performance.now() - msg.t));
+      this.callbacks.onPingUpdated?.(this.pingMs);
+      return;
+    }
+
     if (msg.type === 'HANDSHAKE') {
       if (msg.protocolVersion !== PVP_PROTOCOL_VERSION) {
         this.sendToConn(sender.conn, {
@@ -545,9 +684,12 @@ export class PvpNetworkManager {
         return;
       }
 
+      const wasDone = sender.handshakeDone;
       sender.handle = clampText(msg.username, `Hero-${sender.slot + 1}`, 20);
       sender.handshakeDone = true;
-      sender.invulnUntilMs = Date.now() + 2400;
+      if (!wasDone) {
+        sender.invulnUntilMs = Date.now() + 2400;
+      }
       this.isSearching = false;
       this.inMatch = true;
 
@@ -566,12 +708,14 @@ export class PvpNetworkManager {
       });
 
       this.broadcastRoster();
-      void this.publishRoomHeartbeat();
-      this.callbacks.onStatusChange?.(
-        'connected',
-        `${sender.handle} joined (${this.getTotalPlayerCount()}/${this.hostedMaxPlayers})`
-      );
-      void this.reportPresence('playing');
+      if (!wasDone) {
+        void this.publishRoomHeartbeat();
+        this.callbacks.onStatusChange?.(
+          'connected',
+          `${sender.handle} joined (${this.getTotalPlayerCount()}/${this.hostedMaxPlayers})`
+        );
+        void this.reportPresence('playing');
+      }
       return;
     }
 
@@ -708,108 +852,208 @@ export class PvpNetworkManager {
     }
   }
 
-  // --- Client connection ---
-  async connectToPeer(roomCodeOrId: string): Promise<boolean> {
-    if (this.connectingMutex) return false;
-    const cleanCode = roomCodeOrId
-      .trim()
-      .toLowerCase()
-      .replace(PEER_PREFIX, '')
-      .replace(/[^a-z0-9]/g, '');
-    if (cleanCode.length < 3) return false;
+  // --- Cloudflare Edge Durable Object WebSocket Relay ---
+  private connectEdgeRelay(
+    cleanCode: string,
+    mode: 'host' | 'join',
+    hostInit?: { seed: number; maxPlayers: number; targetKos: number; destroyedIds: number[] }
+  ): Promise<'connected' | 'rejected' | 'unavailable'> {
+    if (typeof window === 'undefined' || typeof WebSocket === 'undefined') {
+      return Promise.resolve('unavailable');
+    }
 
-    const targetPeerId = `${PEER_PREFIX}${cleanCode}`;
-    this.connectingMutex = true;
+    const myCode =
+      mode === 'host' ? this.ensureLocalIdentity(cleanCode) : this.ensureLocalIdentity();
+    const myPeerId = `${PEER_PREFIX}${myCode}`;
+    if (mode === 'join' && myCode === cleanCode) {
+      // Avoid peerId collision with host's room code
+      this.localPeerId = '';
+      this.ensureLocalIdentity();
+    }
 
-    try {
-      await this.closeHostedRoom();
-      await this.initPeer();
-      if (!this.peer || !this.peer.open) return false;
-      if (this.peer.id === targetPeerId) return false;
+    const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const params = new URLSearchParams({
+      mode,
+      peerId: this.localPeerId || myPeerId,
+    });
+    if (mode === 'host' && hostInit) {
+      params.set('seed', String(hostInit.seed >>> 0));
+      params.set('maxPlayers', String(hostInit.maxPlayers));
+      params.set('targetKos', String(hostInit.targetKos));
+      if (hostInit.destroyedIds.length > 0 && hostInit.destroyedIds.length <= 450) {
+        params.set('destroyed', hostInit.destroyedIds.join(','));
+      }
+    }
 
-      if (this.clientConn) {
+    const wsUrl = `${wsProto}//${window.location.host}/api/room/${encodeURIComponent(cleanCode)}/ws?${params.toString()}`;
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let opened = false;
+      let retryTimer: number | null = null;
+
+      const finish = (outcome: 'connected' | 'rejected' | 'unavailable') => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        if (retryTimer !== null) {
+          clearInterval(retryTimer);
+          retryTimer = null;
+        }
+        resolve(outcome);
+      };
+
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        finish('unavailable');
+        return;
+      }
+
+      this.edgeWs = ws;
+      this.usingEdgeRelay = true;
+      this.edgeHandshakeDone = false;
+      this.edgeIsHostInit = mode === 'host';
+      this.role = mode === 'host' ? 'HOST' : 'CLIENT';
+
+      const sendHandshake = () => {
+        if (ws.readyState !== WebSocket.OPEN) return;
         try {
-          this.clientConn.close();
+          ws.send(
+            JSON.stringify({
+              type: 'HANDSHAKE',
+              username: this.localHandle,
+              protocolVersion: PVP_PROTOCOL_VERSION,
+            })
+          );
         } catch {
           // ignore
         }
-        this.clientConn = null;
-      }
+      };
 
-      const ok = await new Promise<boolean>((resolve) => {
-        const outgoing = this.peer!.connect(targetPeerId, { reliable: true });
-        this.role = 'CLIENT';
-        this.clientConn = outgoing;
-        this.clientHandshakeDone = false;
+      const timeout = window.setTimeout(() => {
+        if (!this.edgeHandshakeDone) {
+          if (this.edgeWs === ws) {
+            this.edgeWs = null;
+            this.usingEdgeRelay = false;
+          }
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          finish(opened ? 'rejected' : 'unavailable');
+        }
+      }, 3800);
 
-        const timeout = window.setTimeout(() => {
-          if (!outgoing.open) {
+      ws.onopen = () => {
+        if (this.edgeWs !== ws) return;
+        opened = true;
+        sendHandshake();
+        retryTimer = window.setInterval(() => {
+          if (!this.edgeHandshakeDone && this.edgeWs === ws) {
+            sendHandshake();
+          }
+        }, 900);
+      };
+
+      ws.onmessage = (ev) => {
+        if (this.edgeWs !== ws) return;
+        try {
+          const msg = JSON.parse(String(ev.data)) as PvpNetworkMessage;
+          if (!msg || typeof msg.type !== 'string') return;
+
+          if (msg.type === 'ROOM_FULL' || msg.type === 'VERSION_MISMATCH') {
+            this.edgeWs = null;
+            this.usingEdgeRelay = false;
+            this.inMatch = false;
             try {
-              outgoing.close();
+              ws.close();
             } catch {
               // ignore
             }
-            if (this.clientConn === outgoing) this.clientConn = null;
-            resolve(false);
+            finish('rejected');
+            if (settled && this.edgeHandshakeDone) {
+              this.callbacks.onStatusChange?.('disconnected', msg.reason);
+            }
+            return;
           }
-        }, CONNECT_TIMEOUT_MS);
 
-        outgoing.on('open', () => {
-          clearTimeout(timeout);
-          this.attachClientHandlers(outgoing);
-          resolve(true);
-        });
+          if (msg.type === 'WELCOME') {
+            const firstWelcome = !this.edgeHandshakeDone;
+            this.edgeHandshakeDone = true;
+            this.isSearching = false;
+            this.inMatch = true;
+            this.assignedSlot = msg.assignedSlot;
+            this.hostedRoomCode = msg.roomCode;
+            this.hostedMaxPlayers = msg.maxPlayers;
+            this.hostedTargetKos = msg.targetKos;
+            this.matchWinnerId = msg.matchWinnerId;
+            this.clientRosterCount = Math.max(1, msg.roster.length);
 
-        outgoing.on('error', () => {
-          clearTimeout(timeout);
-          if (this.clientConn === outgoing) this.clientConn = null;
-          resolve(false);
-        });
-      });
+            if (firstWelcome) {
+              this.startPingHeartbeat();
+              if (!this.edgeIsHostInit) {
+                this.callbacks.onWelcome?.(msg);
+                this.callbacks.onStatusChange?.('connected', `Joined room ${msg.roomCode}`);
+                void this.reportPresence('playing');
+              }
+              this.callbacks.onRosterSync?.(
+                msg.roster,
+                msg.targetKos,
+                msg.maxPlayers,
+                msg.matchWinnerId
+              );
+              finish('connected');
+            }
+            return;
+          }
 
-      return ok;
-    } finally {
-      this.connectingMutex = false;
-    }
+          this.handleEdgeOrClientGameplayMessage(msg);
+        } catch {
+          // ignore malformed packet
+        }
+      };
+
+      ws.onclose = () => {
+        if (this.edgeWs !== ws) return;
+        this.edgeWs = null;
+        const wasActive = this.edgeHandshakeDone && this.inMatch;
+        this.usingEdgeRelay = false;
+        this.edgeHandshakeDone = false;
+        if (!settled) {
+          finish(opened ? 'rejected' : 'unavailable');
+          return;
+        }
+        if (wasActive) {
+          this.inMatch = false;
+          this.stopPingHeartbeat();
+          void this.closeHostedRoom();
+          this.callbacks.onStatusChange?.('disconnected', 'Connection to arena closed');
+          void this.reportPresence('menu');
+        }
+      };
+
+      ws.onerror = () => {
+        if (!settled && !opened) {
+          if (this.edgeWs === ws) {
+            this.edgeWs = null;
+            this.usingEdgeRelay = false;
+          }
+          finish('unavailable');
+        }
+      };
+    });
   }
 
-  private attachClientHandlers(conn: DataConnection): void {
-    this.sendToConn(conn, {
-      type: 'HANDSHAKE',
-      username: this.localHandle,
-      protocolVersion: PVP_PROTOCOL_VERSION,
-    });
-
-    if (this.clientHandshakeTimer !== null) clearTimeout(this.clientHandshakeTimer);
-    this.clientHandshakeTimer = window.setTimeout(() => {
-      if (!this.clientHandshakeDone) {
-        this.handleClientDisconnect('Host did not respond');
-      }
-    }, HANDSHAKE_TIMEOUT_MS);
-
-    conn.on('data', (raw: unknown) => {
-      if (conn !== this.clientConn) return;
-      try {
-        const msg = (typeof raw === 'string' ? JSON.parse(raw) : raw) as PvpNetworkMessage;
-        if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
-        this.handleClientMessage(msg);
-      } catch {
-        // ignore
-      }
-    });
-
-    conn.on('close', () => {
-      if (conn === this.clientConn) this.handleClientDisconnect('Host closed the room');
-    });
-
-    conn.on('error', () => {
-      if (conn === this.clientConn) this.handleClientDisconnect('Connection error');
-    });
-  }
-
-  private handleClientMessage(msg: PvpNetworkMessage): void {
+  private handleEdgeOrClientGameplayMessage(msg: PvpNetworkMessage): void {
     if (msg.type === 'PING') {
-      if (this.clientConn) this.sendToConn(this.clientConn, { type: 'PONG', t: msg.t });
+      if (this.usingEdgeRelay && this.edgeWs?.readyState === WebSocket.OPEN) {
+        this.edgeWs.send(JSON.stringify({ type: 'PONG', t: msg.t }));
+      } else if (this.clientConn) {
+        this.sendToConn(this.clientConn, { type: 'PONG', t: msg.t });
+      }
       return;
     }
     if (msg.type === 'PONG') {
@@ -817,48 +1061,33 @@ export class PvpNetworkManager {
       this.callbacks.onPingUpdated?.(this.pingMs);
       return;
     }
-    if (msg.type === 'ROOM_FULL' || msg.type === 'VERSION_MISMATCH') {
-      this.handleClientDisconnect(msg.reason);
-      return;
-    }
-
-    if (msg.type === 'WELCOME') {
-      if (this.clientHandshakeDone) return;
-      this.clientHandshakeDone = true;
-      if (this.clientHandshakeTimer !== null) {
-        clearTimeout(this.clientHandshakeTimer);
-        this.clientHandshakeTimer = null;
-      }
-      this.isSearching = false;
-      this.inMatch = true;
-      this.assignedSlot = msg.assignedSlot;
-      this.hostedRoomCode = msg.roomCode;
-      this.hostedMaxPlayers = msg.maxPlayers;
-      this.hostedTargetKos = msg.targetKos;
-      this.matchWinnerId = msg.matchWinnerId;
-      this.clientRosterCount = Math.max(1, msg.roster.length);
-
-      this.startPingHeartbeat();
-      this.callbacks.onWelcome?.(msg);
-      this.callbacks.onRosterSync?.(
-        msg.roster,
-        msg.targetKos,
-        msg.maxPlayers,
-        msg.matchWinnerId
-      );
-      this.callbacks.onStatusChange?.('connected', `Joined room ${msg.roomCode}`);
-      void this.reportPresence('playing');
-      return;
-    }
-
-    if (!this.clientHandshakeDone) return;
 
     switch (msg.type) {
-      case 'ROSTER_SYNC':
+      case 'ROSTER_SYNC': {
+        const prevCount = this.clientRosterCount;
         this.matchWinnerId = msg.matchWinnerId;
         this.hostedTargetKos = msg.targetKos;
         this.hostedMaxPlayers = msg.maxPlayers;
         this.clientRosterCount = Math.max(1, msg.roster.length);
+        // If using Edge Relay and original host left, promote lowest-slot survivor to room leader
+        if (
+          this.usingEdgeRelay &&
+          msg.roster.length > 0 &&
+          msg.roster[0].peerId === this.localPeerId &&
+          this.role !== 'HOST'
+        ) {
+          this.role = 'HOST';
+        }
+        if (this.usingEdgeRelay && this.role === 'HOST' && msg.roster.length !== prevCount) {
+          if (msg.roster.length > 1) {
+            this.isSearching = false;
+            this.callbacks.onStatusChange?.(
+              'connected',
+              `Arena active (${msg.roster.length}/${msg.maxPlayers})`
+            );
+          }
+          void this.publishRoomHeartbeat();
+        }
         this.callbacks.onRosterSync?.(
           msg.roster,
           msg.targetKos,
@@ -866,6 +1095,7 @@ export class PvpNetworkManager {
           msg.matchWinnerId
         );
         break;
+      }
       case 'POSE':
         this.callbacks.onRemotePose?.(msg.pose);
         break;
@@ -900,7 +1130,221 @@ export class PvpNetworkManager {
     }
   }
 
+  // --- Client connection (Edge WebSocket primary + PeerJS WebRTC fallback) ---
+  async connectToPeer(roomCodeOrId: string): Promise<boolean> {
+    if (this.connectingMutex) return false;
+    const cleanCode = roomCodeOrId
+      .trim()
+      .toLowerCase()
+      .replace(PEER_PREFIX, '')
+      .replace(/[^a-z0-9]/g, '');
+    if (cleanCode.length < 3) return false;
+
+    const prevRole = this.role;
+    this.connectingMutex = true;
+
+    try {
+      await this.closeHostedRoom();
+      if (this.edgeWs) {
+        const old = this.edgeWs;
+        this.edgeWs = null;
+        this.usingEdgeRelay = false;
+        try {
+          old.close();
+        } catch {
+          // ignore
+        }
+      }
+
+      // 1. Try ultra-reliable Cloudflare Edge Durable Object WebSocket Relay first (~25ms)
+      const edgeOutcome = await this.connectEdgeRelay(cleanCode, 'join');
+      if (edgeOutcome === 'connected') {
+        return true;
+      }
+      if (edgeOutcome === 'rejected') {
+        this.role = prevRole;
+        return false;
+      }
+
+      // 2. Fallback to direct PeerJS WebRTC DataChannel (e.g. standalone local Vite dev)
+      const targetPeerId = `${PEER_PREFIX}${cleanCode}`;
+      await this.initPeer();
+      if (!this.peer || !this.peer.open) {
+        this.role = prevRole;
+        return false;
+      }
+      if (this.peer.id === targetPeerId) {
+        this.role = prevRole;
+        return false;
+      }
+
+      if (this.clientConn) {
+        try {
+          this.clientConn.close();
+        } catch {
+          // ignore
+        }
+        this.clientConn = null;
+      }
+
+      const ok = await new Promise<boolean>((resolve) => {
+        const outgoing = this.peer!.connect(targetPeerId, { reliable: true });
+        this.role = 'CLIENT';
+        this.clientConn = outgoing;
+        this.clientHandshakeDone = false;
+        let settled = false;
+
+        const finish = (res: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          if (this.clientWelcomeResolver) {
+            this.clientWelcomeResolver = null;
+          }
+          if (!res) {
+            this.role = prevRole;
+          }
+          resolve(res);
+        };
+
+        this.clientWelcomeResolver = finish;
+
+        const timeout = window.setTimeout(() => {
+          if (!this.clientHandshakeDone) {
+            try {
+              outgoing.close();
+            } catch {
+              // ignore
+            }
+            if (this.clientConn === outgoing) this.clientConn = null;
+            finish(false);
+          }
+        }, CONNECT_TIMEOUT_MS + 2000);
+
+        outgoing.on('open', () => {
+          this.attachClientHandlers(outgoing);
+        });
+
+        outgoing.on('error', () => {
+          if (!this.clientHandshakeDone) {
+            if (this.clientConn === outgoing) this.clientConn = null;
+            finish(false);
+          }
+        });
+      });
+
+      return ok;
+    } finally {
+      this.connectingMutex = false;
+    }
+  }
+
+  private attachClientHandlers(conn: DataConnection): void {
+    const sendHandshake = () => {
+      this.sendToConn(conn, {
+        type: 'HANDSHAKE',
+        username: this.localHandle,
+        protocolVersion: PVP_PROTOCOL_VERSION,
+      });
+    };
+
+    sendHandshake();
+    if (this.clientHandshakeRetryTimer !== null) {
+      clearInterval(this.clientHandshakeRetryTimer);
+    }
+    this.clientHandshakeRetryTimer = window.setInterval(() => {
+      if (!this.clientHandshakeDone && this.clientConn === conn) {
+        sendHandshake();
+      }
+    }, 1000);
+
+    if (this.clientHandshakeTimer !== null) clearTimeout(this.clientHandshakeTimer);
+    this.clientHandshakeTimer = window.setTimeout(() => {
+      if (!this.clientHandshakeDone) {
+        this.handleClientDisconnect('Host did not respond');
+      }
+    }, HANDSHAKE_TIMEOUT_MS);
+
+    conn.on('data', (raw: unknown) => {
+      if (conn !== this.clientConn) return;
+      try {
+        const msg = (typeof raw === 'string' ? JSON.parse(raw) : raw) as PvpNetworkMessage;
+        if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
+        this.handleClientMessage(msg);
+      } catch {
+        // ignore
+      }
+    });
+
+    conn.on('close', () => {
+      if (conn === this.clientConn) this.handleClientDisconnect('Host closed the room');
+    });
+
+    conn.on('iceStateChanged', (state: RTCIceConnectionState) => {
+      if ((state === 'failed' || state === 'closed') && conn === this.clientConn) {
+        this.handleClientDisconnect('Connection lost');
+      }
+    });
+  }
+
+  private handleClientMessage(msg: PvpNetworkMessage): void {
+    if (msg.type === 'PING' || msg.type === 'PONG') {
+      this.handleEdgeOrClientGameplayMessage(msg);
+      return;
+    }
+    if (msg.type === 'ROOM_FULL' || msg.type === 'VERSION_MISMATCH') {
+      this.handleClientDisconnect(msg.reason);
+      return;
+    }
+
+    if (msg.type === 'WELCOME') {
+      if (this.clientHandshakeDone) return;
+      this.clientHandshakeDone = true;
+      if (this.clientHandshakeTimer !== null) {
+        clearTimeout(this.clientHandshakeTimer);
+        this.clientHandshakeTimer = null;
+      }
+      if (this.clientHandshakeRetryTimer !== null) {
+        clearInterval(this.clientHandshakeRetryTimer);
+        this.clientHandshakeRetryTimer = null;
+      }
+      this.isSearching = false;
+      this.inMatch = true;
+      this.assignedSlot = msg.assignedSlot;
+      this.hostedRoomCode = msg.roomCode;
+      this.hostedMaxPlayers = msg.maxPlayers;
+      this.hostedTargetKos = msg.targetKos;
+      this.matchWinnerId = msg.matchWinnerId;
+      this.clientRosterCount = Math.max(1, msg.roster.length);
+
+      this.startPingHeartbeat();
+      this.callbacks.onWelcome?.(msg);
+      this.callbacks.onRosterSync?.(
+        msg.roster,
+        msg.targetKos,
+        msg.maxPlayers,
+        msg.matchWinnerId
+      );
+      this.callbacks.onStatusChange?.('connected', `Joined room ${msg.roomCode}`);
+      void this.reportPresence('playing');
+      if (this.clientWelcomeResolver) {
+        const res = this.clientWelcomeResolver;
+        this.clientWelcomeResolver = null;
+        res(true);
+      }
+      return;
+    }
+
+    if (!this.clientHandshakeDone) return;
+    this.handleEdgeOrClientGameplayMessage(msg);
+  }
+
   private handleClientDisconnect(reason: string): void {
+    if (this.clientWelcomeResolver) {
+      const res = this.clientWelcomeResolver;
+      this.clientWelcomeResolver = null;
+      res(false);
+    }
     const wasInMatch = this.inMatch;
     this.inMatch = false;
     this.isSearching = false;
@@ -909,6 +1353,10 @@ export class PvpNetworkManager {
     if (this.clientHandshakeTimer !== null) {
       clearTimeout(this.clientHandshakeTimer);
       this.clientHandshakeTimer = null;
+    }
+    if (this.clientHandshakeRetryTimer !== null) {
+      clearInterval(this.clientHandshakeRetryTimer);
+      this.clientHandshakeRetryTimer = null;
     }
     this.stopPingHeartbeat();
     if (this.clientConn) {
@@ -927,11 +1375,24 @@ export class PvpNetworkManager {
   }
 
   // --- Outbound gameplay senders (used by main.ts) ---
+  private sendEdge(msg: PvpNetworkMessage): boolean {
+    if (!this.usingEdgeRelay || !this.edgeWs || this.edgeWs.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    try {
+      this.edgeWs.send(JSON.stringify(msg));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   sendPose(pose: PvpPlayerPosePacket): void {
     if (!this.inMatch) return;
+    if (this.sendEdge({ type: 'POSE', pose })) return;
     if (this.role === 'HOST') {
       this.broadcastAllAsHost({ type: 'POSE', pose });
-    } else if (this.clientConn?.open) {
+    } else if (this.clientConn) {
       this.sendToConn(this.clientConn, { type: 'POSE', pose });
     }
   }
@@ -941,7 +1402,8 @@ export class PvpNetworkManager {
     radius: number,
     maxDamage: number,
     baseImpulse: number,
-    damageType: 'punch' | 'slam' | 'wallkick'
+    damageType: 'punch' | 'slam' | 'wallkick',
+    destroyedCellIds?: number[]
   ): void {
     if (!this.inMatch) return;
     const msg: PvpNetworkMessage = {
@@ -952,10 +1414,15 @@ export class PvpNetworkManager {
       dmg: maxDamage,
       imp: baseImpulse,
       dt: damageType,
+      cids:
+        destroyedCellIds && destroyedCellIds.length > 0 && destroyedCellIds.length <= 500
+          ? destroyedCellIds
+          : undefined,
     };
+    if (this.sendEdge(msg)) return;
     if (this.role === 'HOST') {
       this.broadcastAllAsHost(msg);
-    } else if (this.clientConn?.open) {
+    } else if (this.clientConn) {
       this.sendToConn(this.clientConn, msg);
     }
   }
@@ -968,23 +1435,35 @@ export class PvpNetworkManager {
     move: PvpMoveKind
   ): void {
     if (!this.inMatch || this.matchWinnerId) return;
+    const claim: PvpNetworkMessage = {
+      type: 'HIT_CLAIM',
+      attackerId: this.localPeerId,
+      targetId,
+      damage,
+      impulse,
+      impactPos,
+      move,
+    };
+    if (this.sendEdge(claim)) return;
     if (this.role === 'HOST') {
       this.resolveHostHitClaim(this.localPeerId, targetId, damage, impulse, impactPos, move);
-    } else if (this.clientConn?.open) {
-      this.sendToConn(this.clientConn, {
-        type: 'HIT_CLAIM',
-        attackerId: this.localPeerId,
-        targetId,
-        damage,
-        impulse,
-        impactPos,
-        move,
-      });
+    } else if (this.clientConn) {
+      this.sendToConn(this.clientConn, claim);
     }
   }
 
   sendRespawn(pos: Vec3Tuple): void {
     if (!this.inMatch) return;
+    if (
+      this.sendEdge({
+        type: 'PVP_RESPAWN',
+        actorId: this.localPeerId,
+        pos,
+        hp: 100,
+      })
+    ) {
+      return;
+    }
     if (this.role === 'HOST') {
       this.hostSelfState.hp = this.hostSelfState.maxHp;
       this.hostSelfState.invulnUntilMs = Date.now() + 2200;
@@ -997,7 +1476,7 @@ export class PvpNetworkManager {
       this.broadcastAllAsHost(msg);
       this.callbacks.onPvpRespawn?.(msg);
       this.broadcastRoster();
-    } else if (this.clientConn?.open) {
+    } else if (this.clientConn) {
       this.sendToConn(this.clientConn, {
         type: 'PVP_RESPAWN',
         actorId: this.localPeerId,
@@ -1008,7 +1487,14 @@ export class PvpNetworkManager {
   }
 
   requestRematch(): void {
-    if (this.role !== 'HOST' || !this.inMatch) return;
+    if (!this.inMatch) return;
+    if (this.usingEdgeRelay) {
+      if (this.role !== 'HOST' && this.matchWinnerId === null) return;
+      const nextSeed = this.matchCtx.getNextRematchSeed();
+      this.sendEdge({ type: 'REMATCH_REQ', worldSeed: nextSeed });
+      return;
+    }
+    if (this.role !== 'HOST') return;
     this.matchWinnerId = null;
     this.hostSelfState.hp = 100;
     this.hostSelfState.kos = 0;
@@ -1035,7 +1521,7 @@ export class PvpNetworkManager {
     this.broadcastRoster();
   }
 
-  // --- Hosting & Quick Match (copied & enhanced from pong NetworkManager) ---
+  // --- Hosting & Quick Match (Edge WebSocket primary + PeerJS WebRTC fallback) ---
   async createLobbyRoom(
     roomName?: string,
     maxPlayers = 4,
@@ -1043,41 +1529,69 @@ export class PvpNetworkManager {
     isQuickMatch = false
   ): Promise<string> {
     await this.disconnectMatchOnly();
-    const code = await this.initPeer();
-    this.role = 'HOST';
-    this.assignedSlot = 0;
-    this.inMatch = true;
-    this.matchWinnerId = null;
-    this.hostSelfState = { hp: 100, maxHp: 100, invulnUntilMs: Date.now() + 2200, kos: 0, deaths: 0 };
 
-    this.hostedRoomId = this.peer?.id || `${PEER_PREFIX}${code}`;
+    const safeMax = Math.max(2, Math.min(4, maxPlayers));
+    const safeKos = isAllowedTargetKos(targetKos) ? targetKos : 5;
+    const candidateCode = this.ensureLocalIdentity();
+
+    // 1. Try Cloudflare Edge Durable Object WebSocket Relay first
+    const edgeOutcome = await this.connectEdgeRelay(candidateCode, 'host', {
+      seed: this.matchCtx.getWorldSeed(),
+      maxPlayers: safeMax,
+      targetKos: safeKos,
+      destroyedIds: this.matchCtx.getDestroyedCellIds(),
+    });
+
+    let code = candidateCode;
+    if (edgeOutcome !== 'connected') {
+      // 2. Fallback to PeerJS WebRTC host (e.g. local Vite dev without Worker)
+      this.usingEdgeRelay = false;
+      code = await this.initPeer();
+      this.role = 'HOST';
+      this.assignedSlot = 0;
+      this.inMatch = true;
+      this.matchWinnerId = null;
+      this.hostSelfState = {
+        hp: 100,
+        maxHp: 100,
+        invulnUntilMs: Date.now() + 2200,
+        kos: 0,
+        deaths: 0,
+      };
+    }
+
+    this.hostedRoomId = `${PEER_PREFIX}${code}`;
     this.hostedRoomCode = code.toUpperCase();
     this.hostedRoomName = clampText(roomName, `${this.localHandle}'s Arena`, 32);
-    this.hostedMaxPlayers = Math.max(2, Math.min(4, maxPlayers));
-    this.hostedTargetKos = isAllowedTargetKos(targetKos) ? targetKos : 5;
+    this.hostedMaxPlayers = safeMax;
+    this.hostedTargetKos = safeKos;
     this.hostedRoomCreatedAt = Date.now();
 
     await this.publishRoomHeartbeat(isQuickMatch);
+    this.broadcastLocalSearch();
 
     if (this.roomHeartbeatTimer !== null) clearInterval(this.roomHeartbeatTimer);
     this.roomHeartbeatTimer = window.setInterval(() => {
       if (this.hostedRoomId && this.role === 'HOST') {
-        // Evict stale dead peers silently dropped > 9.5s without heartbeat
-        const now = Date.now();
-        let evicted = false;
-        for (const [pid, slot] of this.hostPeers.entries()) {
-          if (now - slot.lastSeenMs > DEAD_PEER_TIMEOUT_MS && !slot.conn.open) {
-            this.hostPeers.delete(pid);
-            evicted = true;
+        if (!this.usingEdgeRelay) {
+          const now = Date.now();
+          let evicted = false;
+          for (const [pid, slot] of this.hostPeers.entries()) {
+            if (now - slot.lastSeenMs > DEAD_PEER_TIMEOUT_MS && !ensureDataConnOpen(slot.conn)) {
+              this.hostPeers.delete(pid);
+              evicted = true;
+            }
           }
+          if (evicted) this.broadcastRoster();
         }
-        if (evicted) this.broadcastRoster();
         void this.publishRoomHeartbeat(isQuickMatch);
       }
     }, ROOM_HEARTBEAT_MS);
 
     this.startPingHeartbeat();
-    this.broadcastRoster();
+    if (!this.usingEdgeRelay) {
+      this.broadcastRoster();
+    }
     this.callbacks.onStatusChange?.('hosting', `Room ${this.hostedRoomCode}`);
     void this.reportPresence('searching');
     return this.hostedRoomCode;
@@ -1154,27 +1668,27 @@ export class PvpNetworkManager {
   ): Promise<void> {
     this.isSearching = true;
     this.callbacks.onStatusChange?.('searching', 'Finding 2-4P room...');
-    onStatus('Connecting to P2P network...', 'Allocating hero peer ID...');
+    onStatus('Connecting to Arena Relay...', 'Allocating hero callsign & room slot...');
 
-    let myCode: string;
-    try {
-      myCode = await this.initPeer();
-    } catch {
-      onStatus('Matchmaking unavailable', 'Check internet connection and retry.');
-      this.isSearching = false;
-      return;
-    }
+    const myCode = this.ensureLocalIdentity();
     const myPeerId = `${PEER_PREFIX}${myCode}`;
 
     const tryJoinOpen = async (onlyOlderThan?: number): Promise<boolean> => {
       const { rooms } = await this.fetchLobbyRooms();
+      const myCurrentRoom = this.hostedRoomId || myPeerId;
       const open = rooms
-        .filter((r) => r.status !== 'full' && r.playerCount < r.maxPlayers && r.roomId !== myPeerId)
+        .filter(
+          (r) =>
+            r.status !== 'full' &&
+            r.playerCount < r.maxPlayers &&
+            r.roomId !== myCurrentRoom &&
+            r.roomId !== myPeerId
+        )
         .filter(
           (r) =>
             onlyOlderThan === undefined ||
             r.createdAt < onlyOlderThan ||
-            (r.createdAt === onlyOlderThan && r.roomId < myPeerId)
+            (r.createdAt === onlyOlderThan && r.roomId < myCurrentRoom)
         )
         .sort(
           (a, b) =>
@@ -1185,22 +1699,31 @@ export class PvpNetworkManager {
         .slice(0, 4);
 
       for (const room of open) {
-        if (isCancelled() || this.hostPeers.size > 0 || (this.role === 'CLIENT' && this.inMatch)) {
+        if (
+          isCancelled() ||
+          this.getTotalPlayerCount() > 1 ||
+          (this.role === 'CLIENT' && this.inMatch)
+        ) {
           return this.inMatch;
         }
         onStatus('Arena found!', `Joining ${room.hostName} (${room.playerCount}/${room.maxPlayers})...`);
         const wasHosting = this.hostedRoomId !== null;
-        if (wasHosting) await this.closeHostedRoom();
+        if (wasHosting) {
+          await this.disconnectMatchOnly();
+          this.isSearching = true;
+        }
         if (await this.connectToPeer(room.roomId)) {
           this.isSearching = false;
           return true;
+        }
+        if (wasHosting && !isCancelled()) {
+          await this.createLobbyRoom(`${this.localHandle}'s Quick Match`, 4, 5, true);
         }
       }
       return false;
     };
 
     onStatus('Scanning open arenas...', 'Looking for 2-4 player battles...');
-    this.broadcastLocalSearch();
     if (await tryJoinOpen()) return;
     if (isCancelled()) {
       this.isSearching = false;
@@ -1209,15 +1732,16 @@ export class PvpNetworkManager {
 
     // Nobody waiting: host a 4-player Quick Match room immediately and keep checking for older rooms
     await this.createLobbyRoom(`${this.localHandle}'s Quick Match`, 4, 5, true);
+    this.isSearching = true;
     const myCreatedAt = this.hostedRoomCreatedAt;
     onStatus(
       `Hosting Room ${this.hostedRoomCode} (1/4)`,
       'Play solo in the city while challengers warp in! Up to 4 players.'
     );
 
-    while (!isCancelled() && this.hostPeers.size === 0 && this.role === 'HOST') {
-      await new Promise((r) => window.setTimeout(r, 9_000));
-      if (isCancelled() || this.hostPeers.size > 0 || this.role !== 'HOST') break;
+    while (!isCancelled() && this.getTotalPlayerCount() <= 1 && this.role === 'HOST') {
+      await new Promise((r) => window.setTimeout(r, 6_000));
+      if (isCancelled() || this.getTotalPlayerCount() > 1 || this.role !== 'HOST') break;
       this.broadcastLocalSearch();
       if (await tryJoinOpen(myCreatedAt)) return;
     }
@@ -1345,7 +1869,7 @@ export class PvpNetworkManager {
     roomData?: Record<string, unknown>
   ): Promise<void> {
     try {
-      const peerId = this.peer?.id || this.anonPresenceId;
+      const peerId = this.hostedRoomId || this.localPeerId || this.peer?.id || this.anonPresenceId;
       const res = await fetch('/api/presence', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1390,13 +1914,15 @@ export class PvpNetworkManager {
     this.stopPingHeartbeat();
     this.pingInterval = window.setInterval(() => {
       if (!this.inMatch) return;
-      if (this.role === 'CLIENT' && this.clientConn?.open) {
+      if (this.usingEdgeRelay) {
+        this.sendEdge({ type: 'PING', t: performance.now() });
+        return;
+      }
+      if (this.role === 'CLIENT' && this.clientConn) {
         this.sendToConn(this.clientConn, { type: 'PING', t: performance.now() });
       } else if (this.role === 'HOST') {
         for (const p of this.hostPeers.values()) {
-          if (p.conn.open) {
-            this.sendToConn(p.conn, { type: 'PING', t: performance.now() });
-          }
+          this.sendToConn(p.conn, { type: 'PING', t: performance.now() });
         }
       }
     }, 1000);
@@ -1414,8 +1940,33 @@ export class PvpNetworkManager {
     this.isSearching = false;
     this.matchWinnerId = null;
     this.clientRosterCount = 1;
+    this.edgeHandshakeDone = false;
+    if (this.clientWelcomeResolver) {
+      const res = this.clientWelcomeResolver;
+      this.clientWelcomeResolver = null;
+      res(false);
+    }
+    if (this.clientHandshakeTimer !== null) {
+      clearTimeout(this.clientHandshakeTimer);
+      this.clientHandshakeTimer = null;
+    }
+    if (this.clientHandshakeRetryTimer !== null) {
+      clearInterval(this.clientHandshakeRetryTimer);
+      this.clientHandshakeRetryTimer = null;
+    }
     this.stopPingHeartbeat();
     await this.closeHostedRoom();
+
+    if (this.edgeWs) {
+      const ws = this.edgeWs;
+      this.edgeWs = null;
+      this.usingEdgeRelay = false;
+      try {
+        ws.close(1000, 'Left match');
+      } catch {
+        // ignore
+      }
+    }
 
     for (const p of this.hostPeers.values()) {
       try {
