@@ -2,6 +2,7 @@ import { FIXED_DT } from '../shared/constants';
 import type { Simulation } from '../sim/Simulation';
 import type {
   DashCmd,
+  FireCmd,
   JumpCmd,
   MoveCmd,
   OverdriveCmd,
@@ -26,6 +27,8 @@ export interface InputHudRefs {
   btnDashSub: HTMLElement;
   btnUlt: HTMLButtonElement;
   btnUltPct: HTMLElement;
+  btnFire: HTMLButtonElement;
+  btnFireSub: HTMLElement;
   aimReticle: HTMLElement;
 }
 
@@ -100,6 +103,8 @@ export class InputController {
   private wallKickQueued = false;
   private punchQueued = false;
   private slamQueued = false;
+  private fireQueued = false;
+  private lastHudAmmo = -1;
   private dashQueued = false;
   private ultQueued = false;
 
@@ -119,6 +124,7 @@ export class InputController {
   private readonly punchCmd: PunchCmd;
   private readonly dashCmd: DashCmd;
   private readonly overdriveCmd: OverdriveCmd;
+  private readonly fireCmd: FireCmd;
 
   private readonly hud: InputHudRefs;
   private readonly latestPlayerRef: { canWallKick: boolean } = { canWallKick: false };
@@ -166,6 +172,12 @@ export class InputController {
       type: 'overdrive',
       tick: 0,
       actorId,
+    };
+    this.fireCmd = {
+      type: 'fire',
+      tick: 0,
+      actorId,
+      dir: [0, 0, -1],
     };
 
     this.hud.jumpChargeCircle.style.strokeDasharray = `${JUMP_RING_CIRCUMFERENCE}`;
@@ -228,6 +240,8 @@ export class InputController {
         !e.repeat
       ) {
         this.slamQueued = true;
+      } else if (e.code === 'KeyG' && !e.repeat) {
+        this.fireQueued = true;
       } else if ((e.code === 'KeyQ' || e.code === 'KeyR') && !e.repeat) {
         this.ultQueued = true;
       }
@@ -460,6 +474,9 @@ export class InputController {
     bindTapBtn(btnUlt, false, () => {
       this.ultQueued = true;
     });
+    bindTapBtn(this.hud.btnFire, true, () => {
+      this.fireQueued = true;
+    });
   }
 
   private updateJoystickVisual(clientX: number, clientY: number, visible: boolean): void {
@@ -631,6 +648,15 @@ export class InputController {
       this.dashCmd.dir[2] = aimZ * horizScale;
       transport.sendCommand(this.dashCmd);
     }
+
+    if (this.fireQueued) {
+      this.fireQueued = false;
+      this.fireCmd.tick = sim.state.tick;
+      this.fireCmd.dir[0] = aimX;
+      this.fireCmd.dir[1] = 0;
+      this.fireCmd.dir[2] = aimZ;
+      transport.sendCommand(this.fireCmd);
+    }
   }
 
   syncHud(player: PlayerSimState): void {
@@ -681,6 +707,12 @@ export class InputController {
     if (dashPips !== this.lastHudDashPips) {
       this.lastHudDashPips = dashPips;
       this.hud.btnDashSub.textContent = formatDashPips(dashPips, player.maxAirDashes);
+    }
+
+    if (player.ammo !== this.lastHudAmmo) {
+      this.lastHudAmmo = player.ammo;
+      this.hud.btnFireSub.textContent = `${player.ammo}/${player.maxAmmo}`;
+      this.hud.btnFire.classList.toggle('empty', player.ammo <= 0);
     }
 
     const chargeRounded = Math.round(player.jumpCharge * 100);

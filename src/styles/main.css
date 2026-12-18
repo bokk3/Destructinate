@@ -1040,6 +1040,19 @@ body {
   filter: grayscale(0.45);
 }
 
+.btn-fire {
+  right: 168px;
+  bottom: 6px;
+  width: 66px;
+  height: 66px;
+  background: linear-gradient(145deg, #38bdf8, #2563eb);
+}
+
+.btn-fire.empty {
+  opacity: 0.45;
+  filter: grayscale(0.6);
+}
+
 .btn-ult {
   right: 152px;
   bottom: 72px;
@@ -1154,6 +1167,13 @@ body {
     bottom: 66px;
     width: 54px;
     height: 54px;
+  }
+
+  .btn-fire {
+    right: 150px;
+    bottom: 6px;
+    width: 62px;
+    height: 62px;
   }
 
   #controls-hint,

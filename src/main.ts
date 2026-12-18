@@ -112,6 +112,8 @@ function main(): void {
     btnDashSub: getRequiredElement<HTMLElement>('btn-dash-sub'),
     btnUlt: getRequiredElement<HTMLButtonElement>('btn-ult'),
     btnUltPct: getRequiredElement<HTMLElement>('btn-ult-pct'),
+    btnFire: getRequiredElement<HTMLButtonElement>('btn-fire'),
+    btnFireSub: getRequiredElement<HTMLElement>('btn-fire-sub'),
     aimReticle: getRequiredElement<HTMLElement>('aim-reticle'),
   });
 

@@ -19,7 +19,8 @@ export type PvpMoveKind =
   | 'wallkick'
   | 'explosion'
   | 'hypernova'
-  | 'wave';
+  | 'wave'
+  | 'shot';
 
 export interface PlayerSimState {
   actorId: string;
@@ -58,6 +59,18 @@ export interface PlayerSimState {
   comboTimer: number;
   maxCombo: number;
   buildingsCollapsed: number;
+  ammo: number;
+  maxAmmo: number;
+  fireCooldown: number;
+}
+
+export interface AmmoDrop {
+  x: number;
+  y: number;
+  z: number;
+  amount: number;
+  ttl: number;
+  phase: number;
 }
 
 export interface RemoteHeroState {

@@ -169,6 +169,17 @@ export class GameRenderer {
   private shakeClock = 0;
   private currentFov = BASE_FOV;
 
+  private readonly ammoGroup = new THREE.Group();
+  private readonly ammoMeshes: THREE.Mesh[] = [];
+  private readonly ammoGeometry = new THREE.OctahedronGeometry(0.42, 0);
+  private readonly ammoMaterial = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 1.4,
+    roughness: 0.3,
+    metalness: 0.2,
+  });
+
   constructor(canvas: HTMLCanvasElement, initialDpr: number, sim: Simulation) {
     const [initW, initH] = getSafeCanvasDimensions(canvas);
 
@@ -234,6 +245,7 @@ export class GameRenderer {
     this.movementVfx = new MovementVfx();
     this.destructionVfx = new DestructionVfx();
     this.scene.add(this.movementVfx.group, this.destructionVfx.group);
+    this.scene.add(this.ammoGroup);
 
     this.heroModel = new HeroModel(0);
     this.scene.add(this.heroModel.root);
@@ -264,6 +276,28 @@ export class GameRenderer {
       rs.visible = false;
       this.scene.add(rs);
       this.remoteShadows.push(rs);
+    }
+  }
+
+  /** Pooled pickup orbs for destruction ammo drops (local hero only). */
+  private syncAmmoDrops(sim: Simulation): void {
+    const drops = sim.ammoDrops;
+    const t = sim.state.tick / 60;
+    for (let i = 0; i < drops.length; i++) {
+      let mesh = this.ammoMeshes[i];
+      if (!mesh) {
+        mesh = new THREE.Mesh(this.ammoGeometry, this.ammoMaterial);
+        mesh.castShadow = false;
+        this.ammoMeshes.push(mesh);
+        this.ammoGroup.add(mesh);
+      }
+      const d = drops[i];
+      mesh.visible = true;
+      mesh.position.set(d.x, d.y + 0.9 + Math.sin(t * 3 + d.phase) * 0.15, d.z);
+      mesh.rotation.y = t * 2 + d.phase;
+    }
+    for (let i = drops.length; i < this.ammoMeshes.length; i++) {
+      this.ammoMeshes[i].visible = false;
     }
   }
 
@@ -412,6 +446,7 @@ export class GameRenderer {
     particleScale: number,
     cameraZoom = 1.0
   ): void {
+    this.syncAmmoDrops(sim);
     this.combinedActionEvents.length = 0;
     for (let i = 0; i < actionEvents.length; i++) {
       this.combinedActionEvents.push(actionEvents[i]);

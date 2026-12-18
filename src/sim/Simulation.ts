@@ -4,7 +4,21 @@ import {
   FIXED_DT,
   GRAVITY,
   SIDEWALK_HEIGHT,
+  MAX_AMMO,
+  STARTING_AMMO,
+  FIRE_COOLDOWN_SECONDS,
+  FIRE_RANGE,
+  AUTO_AIM_CONE_COS,
+  SHOT_DAMAGE,
+  SHOT_BUILDING_RADIUS,
+  SHOT_BUILDING_RANGE_FRACTION,
+  AMMO_DROPS_PER_BUILDING,
+  AMMO_PER_DROP,
+  MAX_AMMO_DROPS,
+  AMMO_DROP_TTL_SECONDS,
+  AMMO_PICKUP_RADIUS,
 } from '../shared/constants';
+import type { AmmoDrop } from './types';
 import { PVP_SPAWN_POINTS } from '../shared/heroPalettes';
 import { CellKind, DebrisVisualKind, type CellKindValue } from './CityTypes';
 import { CityWorld } from './CityWorld';
@@ -59,6 +73,8 @@ export class Simulation {
   readonly actionEvents: HeroActionEvent[] = [];
   readonly remotePlayers: RemoteHeroState[] = [];
   readonly pvpHits: PvpHitEvent[] = [];
+  /** Local ammo pickups dropped by destroyed buildings (rendered, collected on proximity) */
+  readonly ammoDrops: AmmoDrop[] = [];
   readonly worldRadials: WorldRadialEvent[] = [];
 
   private readonly dashHitActors = new Set<string>();
@@ -148,6 +164,9 @@ export class Simulation {
       comboTimer: 0,
       maxCombo: 0,
       buildingsCollapsed: 0,
+      ammo: STARTING_AMMO,
+      maxAmmo: MAX_AMMO,
+      fireCooldown: 0,
     };
 
     const bountyA = this.pickNewBountyBuilding(-1);
@@ -210,6 +229,7 @@ export class Simulation {
     if (this.punchCooldown > 0) this.punchCooldown = Math.max(0, this.punchCooldown - FIXED_DT);
     if (p.dashCooldown > 0) p.dashCooldown = Math.max(0, p.dashCooldown - FIXED_DT);
     if (p.punchAnimTimer > 0) p.punchAnimTimer = Math.max(0, p.punchAnimTimer - FIXED_DT);
+    if (p.fireCooldown > 0) p.fireCooldown = Math.max(0, p.fireCooldown - FIXED_DT);
     if (p.overdriveTimer > 0) p.overdriveTimer = Math.max(0, p.overdriveTimer - FIXED_DT);
     if (p.jumpBoostTimer > 0) p.jumpBoostTimer = Math.max(0, p.jumpBoostTimer - FIXED_DT);
     if (this.coyoteTimer > 0) this.coyoteTimer = Math.max(0, this.coyoteTimer - FIXED_DT);
@@ -231,6 +251,7 @@ export class Simulation {
     }
 
     this.traffic.step(FIXED_DT);
+    this.stepAmmoDrops();
 
     if (!this.state.runFinished && p.koRespawnTimer <= 0) {
       for (let i = 0; i < commands.length; i++) {
@@ -335,6 +356,7 @@ export class Simulation {
         power: bonusBuildings,
       });
 
+      this.spawnAmmoDrops(cx, cz, bonusBuildings);
       this.checkBountyCollapses();
     }
 
@@ -1135,6 +1157,112 @@ export class Simulation {
     });
   }
 
+  private spawnAmmoDrops(cx: number, cz: number, buildings: number): void {
+    const count = AMMO_DROPS_PER_BUILDING * Math.max(1, buildings);
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2 + this.rng.next() * 0.6;
+      const r = 1.5 + this.rng.next() * 3.5;
+      const x = cx + Math.cos(angle) * r;
+      const z = cz + Math.sin(angle) * r;
+      if (this.ammoDrops.length >= MAX_AMMO_DROPS) this.ammoDrops.shift();
+      this.ammoDrops.push({
+        x,
+        y: this.getGroundHeightAt(x, z, this.state.player.pos[1] + 30),
+        z,
+        amount: AMMO_PER_DROP,
+        ttl: AMMO_DROP_TTL_SECONDS,
+        phase: this.rng.next() * Math.PI * 2,
+      });
+    }
+  }
+
+  private stepAmmoDrops(): void {
+    const p = this.state.player;
+    const alive = p.koRespawnTimer <= 0;
+    for (let i = this.ammoDrops.length - 1; i >= 0; i--) {
+      const d = this.ammoDrops[i];
+      d.ttl -= FIXED_DT;
+      if (d.ttl <= 0) {
+        this.ammoDrops.splice(i, 1);
+        continue;
+      }
+      if (!alive) continue;
+      const dx = d.x - p.pos[0];
+      const dz = d.z - p.pos[2];
+      if (dx * dx + dz * dz < AMMO_PICKUP_RADIUS * AMMO_PICKUP_RADIUS && Math.abs(d.y - p.pos[1]) < 3) {
+        p.ammo = Math.min(p.maxAmmo, p.ammo + d.amount);
+        this.ammoDrops.splice(i, 1);
+      }
+    }
+  }
+
+  /** Hitscan shot along the hero's facing. Auto-aims at a remote hero inside a cone; otherwise chips a building. */
+  private fireShot(dirX: number, dirZ: number): void {
+    const p = this.state.player;
+    if (p.ammo <= 0 || p.fireCooldown > 0) return;
+    const len = Math.hypot(dirX, dirZ);
+    if (len < 1e-4) return;
+    const dx = dirX / len;
+    const dz = dirZ / len;
+
+    p.ammo -= 1;
+    p.fireCooldown = FIRE_COOLDOWN_SECONDS;
+    const ox = p.pos[0];
+    const oy = p.pos[1] + 1.2;
+    const oz = p.pos[2];
+
+    let best: RemoteHeroState | null = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < this.remotePlayers.length; i++) {
+      const rp = this.remotePlayers[i];
+      if (rp.hp <= 0 || rp.koRespawnTimer > 0 || rp.invulnTimer > 0) continue;
+      const vx = rp.pos[0] - ox;
+      const vy = rp.pos[1] + 1.0 - oy;
+      const vz = rp.pos[2] - oz;
+      const dist = Math.hypot(vx, vy, vz);
+      if (dist > FIRE_RANGE || dist < 0.01) continue;
+      const hLen = Math.hypot(vx, vz);
+      if (hLen < 0.01) continue;
+      const cos = (vx * dx + vz * dz) / hLen;
+      if (cos < AUTO_AIM_CONE_COS) continue;
+      const score = cos - dist * 0.002;
+      if (score > bestScore) {
+        bestScore = score;
+        best = rp;
+      }
+    }
+
+    if (best) {
+      this.pvpHits.push({
+        attackerId: p.actorId,
+        targetId: best.actorId,
+        damage: SHOT_DAMAGE,
+        impulse: [dx * 3.5, 2.5, dz * 3.5],
+        impactPos: [best.pos[0], best.pos[1] + 1.05, best.pos[2]],
+        move: 'shot',
+      });
+      this.actionEvents.push({
+        type: 'punch',
+        tick: this.state.tick,
+        actorId: p.actorId,
+        pos: [best.pos[0], best.pos[1] + 1.05, best.pos[2]],
+        power: 0.3,
+      });
+      return;
+    }
+
+    const range = FIRE_RANGE * SHOT_BUILDING_RANGE_FRACTION;
+    const impact: Vec3Tuple = [ox + dx * range, oy, oz + dz * range];
+    this.recordWorldRadial(impact, SHOT_BUILDING_RADIUS, 2, 6, 'punch');
+    this.actionEvents.push({
+      type: 'punch',
+      tick: this.state.tick,
+      actorId: p.actorId,
+      pos: [ox + dx * 2, oy, oz + dz * 2],
+      power: 0.15,
+    });
+  }
+
   private applyCommand(cmd: PlayerCommand): void {
     const p = this.state.player;
     if (cmd.actorId !== p.actorId) return;
@@ -1309,6 +1437,10 @@ export class Simulation {
             power: wasGrounded ? 1 : 2,
           });
         }
+        break;
+      }
+      case 'fire': {
+        this.fireShot(cmd.dir[0], cmd.dir[2]);
         break;
       }
       case 'punch': {

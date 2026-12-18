@@ -19,3 +19,18 @@ export const SIDEWALK_HEIGHT = 0.28;
 export const MACRO_CELL_SIZE = 3.0;
 export const CELL_SIZE = 1.5;
 export const ARENA_HALF_EXTENT = 96;
+
+// Shooter: ammo, hitscan gun, and destruction-driven ammo drops
+export const MAX_AMMO = 40;
+export const STARTING_AMMO = 6;
+export const FIRE_COOLDOWN_SECONDS = 0.16;
+export const FIRE_RANGE = 70;
+export const AUTO_AIM_CONE_COS = Math.cos((18 * Math.PI) / 180);
+export const SHOT_DAMAGE = 12;
+export const SHOT_BUILDING_RADIUS = 1.4;
+export const SHOT_BUILDING_RANGE_FRACTION = 0.5;
+export const AMMO_DROPS_PER_BUILDING = 3;
+export const AMMO_PER_DROP = 3;
+export const MAX_AMMO_DROPS = 24;
+export const AMMO_DROP_TTL_SECONDS = 25;
+export const AMMO_PICKUP_RADIUS = 3.2;

@@ -48,13 +48,22 @@ export type OverdriveCmd = {
   actorId: string;
 };
 
+export type FireCmd = {
+  type: 'fire';
+  tick: number;
+  actorId: string;
+  /** Horizontal aim direction (hero facing); the sim auto-aims at remote heroes within a cone */
+  dir: Vec3Tuple;
+};
+
 export type PlayerCommand =
   | MoveCmd
   | JumpCmd
   | PunchCmd
   | WallKickCmd
   | DashCmd
-  | OverdriveCmd;
+  | OverdriveCmd
+  | FireCmd;
 
 export type DamageType = 'punch' | 'slam' | 'wallkick' | 'collapse';
 
