@@ -269,7 +269,27 @@ export class MovementVfx {
     // 2. React to HeroActionEvents (super jump launch, slam, wallkick, dash)
     for (let i = 0; i < actionEvents.length; i++) {
       const ev = actionEvents[i];
-      if (ev.type === 'super_jump') {
+      if (ev.type === 'jump' && ev.power >= 2) {
+        // Multi-jump mid-air sonic boot burst (no ground crack decal!)
+        const stage = Math.round(ev.power);
+        const burstColor = stage >= 4 ? 0xff5e3a : stage === 3 ? 0xfacc15 : 0x38f9ff;
+        const burstCount = Math.max(6, Math.round((10 + stage * 3) * particleScale));
+        for (let b = 0; b < burstCount; b++) {
+          const ang = (b / burstCount) * Math.PI * 2;
+          this.spawnSpark(
+            ev.pos[0],
+            ev.pos[1] + 0.15,
+            ev.pos[2],
+            Math.cos(ang) * (11 + stage * 2),
+            -2 - (b % 3) * 1.5,
+            Math.sin(ang) * (11 + stage * 2),
+            0.95 + stage * 0.1,
+            0.34,
+            b % 3 === 0 ? 0xffffff : burstColor,
+            8
+          );
+        }
+      } else if (ev.type === 'super_jump') {
         const groundY = sim.getGroundHeightAt(ev.pos[0], ev.pos[2], ev.pos[1]);
         this.spawnCrackDecal(ev.pos[0], groundY + 0.035, ev.pos[2], 3.4 + ev.power * 2.4, ev.tick);
         const burstCount = Math.max(6, Math.round(16 * particleScale));
@@ -420,7 +440,7 @@ export class MovementVfx {
           2
         );
       }
-    } else if (!p.grounded && p.vel[1] > 18 && particleScale > 0.45) {
+    } else if (!p.grounded && (p.jumpBoostTimer > 0 || p.vel[1] > 18) && particleScale > 0.45) {
       // Super-Jump ascending rocket trail
       this.spawnSpark(
         heroInterpPos.x + (Math.random() - 0.5) * 0.4,

@@ -101,13 +101,16 @@ function main(): void {
     joystickKnob: getRequiredElement<HTMLElement>('joystick-knob'),
     btnJump: getRequiredElement<HTMLButtonElement>('btn-jump'),
     btnJumpLabel: getRequiredElement<HTMLElement>('btn-jump-label'),
+    btnJumpSub: getRequiredElement<HTMLElement>('btn-jump-sub'),
     jumpChargeCircle: getRequiredElement<SVGCircleElement>('jump-charge-circle'),
     btnPunch: getRequiredElement<HTMLButtonElement>('btn-punch'),
     btnSlam: getRequiredElement<HTMLButtonElement>('btn-slam'),
     btnSlamLabel: getRequiredElement<HTMLElement>('btn-slam-label'),
     btnDash: getRequiredElement<HTMLButtonElement>('btn-dash'),
+    btnDashSub: getRequiredElement<HTMLElement>('btn-dash-sub'),
     btnUlt: getRequiredElement<HTMLButtonElement>('btn-ult'),
     btnUltPct: getRequiredElement<HTMLElement>('btn-ult-pct'),
+    aimReticle: getRequiredElement<HTMLElement>('aim-reticle'),
   });
 
   const tickCommands: PlayerCommand[] = [];
@@ -259,7 +262,8 @@ function main(): void {
       input.cameraPitch,
       frameDestructionEvents,
       frameActionEvents,
-      perf.particleBudgetScale
+      perf.particleBudgetScale,
+      input.cameraZoom
     );
 
     frameCounter += 1;

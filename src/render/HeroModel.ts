@@ -134,6 +134,8 @@ export class HeroModel {
   private auraClock = 0;
   private prevYaw = 0;
   private capeTurnSway = 0;
+  private lastJumpsUsed = 0;
+  private flipTimer = 0;
 
   private readonly disposableGeoms: THREE.BufferGeometry[] = [];
   private readonly disposableMats: THREE.Material[] = [];
@@ -361,6 +363,15 @@ export class HeroModel {
     const targetSway = Math.max(-0.6, Math.min(0.6, -yawDiff * 5.8));
     this.capeTurnSway += (targetSway - this.capeTurnSway) * Math.min(1, dt * 10);
 
+    // Detect mid-air Double / Triple / Quadruple Jump flip trigger
+    if (!player.grounded && player.jumpsUsed > this.lastJumpsUsed && player.jumpsUsed >= 2) {
+      this.flipTimer = 0.34;
+    }
+    this.lastJumpsUsed = player.grounded ? 0 : player.jumpsUsed;
+    if (this.flipTimer > 0) {
+      this.flipTimer = Math.max(0, this.flipTimer - dt);
+    }
+
     // Reset neutral base pose
     this.visual.scale.set(1, 1, 1);
     this.visual.rotation.set(0, 0, 0);
@@ -415,8 +426,9 @@ export class HeroModel {
       bootGlowScale = 0.85;
       bootGlowHex = 0xfef08a;
     } else if (player.dashTimer > 0) {
-      // Supersonic Flight Dash — classic right-fist spear pose
-      this.visual.rotation.x = 0.76;
+      // 3D Camera-Aimed Supersonic Dash — tilts skyward when dashing up!
+      const dashTilt = 0.95 - Math.atan2(player.vel[1], Math.max(1, horizSpeed));
+      this.visual.rotation.x = Math.max(-0.55, Math.min(1.35, dashTilt));
       lArmX = 0.85;
       rArmX = -2.65;
       lLegX = 0.52;
@@ -426,17 +438,27 @@ export class HeroModel {
       bootGlowScale = 1.15;
       bootGlowHex = 0x38f9ff;
     } else if (!player.grounded) {
-      // Mid-air superhero soar
+      // Mid-air superhero soar + 360° corkscrew flip on Double/Triple/Quad jumps
       const rising = player.vel[1] > 3.5;
-      this.visual.rotation.x = rising ? -0.1 : 0.22;
+      let pitchRot = rising ? -0.1 : 0.22;
+      if (this.flipTimer > 0) {
+        const prog = 1 - this.flipTimer / 0.34;
+        pitchRot += prog * Math.PI * 2;
+      }
+      this.visual.rotation.x = pitchRot;
       lArmX = rising ? -2.45 : -0.78;
       rArmX = rising ? -2.45 : -0.78;
       lArmZ = 0.28;
       rArmZ = -0.28;
       lLegX = rising ? -0.46 : 0.15;
       rLegX = 0.24;
-      bootGlowScale = rising ? 1.05 : 0.65;
-      bootGlowHex = rising ? 0xfacc15 : 0x38f9ff;
+      bootGlowScale = this.flipTimer > 0 ? 1.35 : rising ? 1.05 : 0.65;
+      bootGlowHex =
+        player.jumpsUsed >= 4 ? 0xff5e3a : player.jumpsUsed >= 3 ? 0xfacc15 : 0x38f9ff;
+      if (this.flipTimer > 0) {
+        fistGlowScale = 0.95;
+        fistGlowHex = bootGlowHex;
+      }
     } else if (horizSpeed > 1.2) {
       // Powerful athletic sprint
       this.stridePhase += horizSpeed * dt * 0.62;

@@ -333,7 +333,8 @@ export class GameRenderer {
     cameraPitch: number,
     destructionEvents: readonly DestructionEvent[],
     actionEvents: readonly HeroActionEvent[],
-    particleScale: number
+    particleScale: number,
+    cameraZoom = 1.0
   ): void {
     this.cityRenderer.sync(sim.city, sim.debris, sim.traffic);
     this.accumulateTraumaFromEvents(sim, destructionEvents, actionEvents);
@@ -379,13 +380,17 @@ export class GameRenderer {
       this.camera.updateProjectionMatrix();
     }
 
-    const camDistance = 13.8 + Math.min(3.6, horizSpeed * 0.09);
+    const camDistance =
+      (13.8 + Math.min(3.6, horizSpeed * 0.09)) *
+      cameraZoom *
+      (1 - Math.max(0, -cameraPitch) * 0.25);
     const cosPitch = Math.cos(cameraPitch);
     const sinPitch = Math.sin(cameraPitch);
     const camX = this.heroInterpPos.x + Math.sin(cameraYaw) * cosPitch * camDistance;
     const camZ = this.heroInterpPos.z + Math.cos(cameraYaw) * cosPitch * camDistance;
     const rawCamY = this.heroInterpPos.y + 2.15 + sinPitch * camDistance;
     const camFloorY = sim.getGroundHeightAt(camX, camZ, rawCamY) + 1.1;
+    const lookUpLift = Math.max(0, 0.18 - cameraPitch) * 9.5;
 
     this.camDesiredPos.set(camX, Math.max(rawCamY, camFloorY), camZ);
     this.camera.position.lerp(this.camDesiredPos, 0.25);
@@ -405,7 +410,7 @@ export class GameRenderer {
 
     this.cameraTarget.set(
       this.heroInterpPos.x + shakeX * 0.45,
-      this.heroInterpPos.y + 1.75 + shakeY * 0.45,
+      this.heroInterpPos.y + 1.75 + lookUpLift + shakeY * 0.45,
       this.heroInterpPos.z + shakeZ * 0.45
     );
     this.camera.lookAt(this.cameraTarget);

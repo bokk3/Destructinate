@@ -21,6 +21,11 @@ export interface PlayerSimState {
   canWallKick: boolean;
   wallNormal: Vec3Tuple;
   jumpCharge: number;
+  jumpsUsed: number;
+  maxJumps: number;
+  jumpBoostTimer: number;
+  airDashesLeft: number;
+  maxAirDashes: number;
   isSlamming: boolean;
   dashTimer: number;
   dashCooldown: number;

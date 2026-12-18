@@ -20,12 +20,12 @@ import {
   type Vec3Tuple,
 } from './types';
 
-const HERO_BASE_SPEED = 16;
-const HERO_SPRINT_SPEED = 24;
-const HERO_GROUND_ACCEL = 78;
-const HERO_AIR_ACCEL = 38;
+const HERO_BASE_SPEED = 20.5;
+const HERO_SPRINT_SPEED = 25.0;
+const HERO_GROUND_ACCEL = 82;
+const HERO_AIR_ACCEL = 68;
 const HERO_FRICTION = 12;
-const HERO_JUMP_IMPULSE = 19.5;
+const HERO_JUMP_IMPULSE = 20.5;
 const HERO_HALF_WIDTH = 0.52;
 const HERO_HEIGHT = 2.05;
 const MAX_WAVES = 6;
@@ -83,6 +83,7 @@ export class Simulation {
   private punchCooldown = 0;
   private lastPunchTick = -100;
   private lastBowlingTick = -100;
+  private coyoteTimer = 0;
 
   // Wall-run / sequential wall-kick state
   private wallCoyoteTimer = 0;
@@ -110,6 +111,11 @@ export class Simulation {
       canWallKick: false,
       wallNormal: [0, 0, 0],
       jumpCharge: 0,
+      jumpsUsed: 0,
+      maxJumps: 4,
+      jumpBoostTimer: 0,
+      airDashesLeft: 2,
+      maxAirDashes: 2,
       isSlamming: false,
       dashTimer: 0,
       dashCooldown: 0,
@@ -183,6 +189,8 @@ export class Simulation {
     if (p.dashCooldown > 0) p.dashCooldown = Math.max(0, p.dashCooldown - FIXED_DT);
     if (p.punchAnimTimer > 0) p.punchAnimTimer = Math.max(0, p.punchAnimTimer - FIXED_DT);
     if (p.overdriveTimer > 0) p.overdriveTimer = Math.max(0, p.overdriveTimer - FIXED_DT);
+    if (p.jumpBoostTimer > 0) p.jumpBoostTimer = Math.max(0, p.jumpBoostTimer - FIXED_DT);
+    if (this.coyoteTimer > 0) this.coyoteTimer = Math.max(0, this.coyoteTimer - FIXED_DT);
     if (this.wallCoyoteTimer > 0) this.wallCoyoteTimer = Math.max(0, this.wallCoyoteTimer - FIXED_DT);
     if (this.wallReattachLockTimer > 0) {
       this.wallReattachLockTimer = Math.max(0, this.wallReattachLockTimer - FIXED_DT);
@@ -207,11 +215,11 @@ export class Simulation {
         this.applyCommand(commands[i]);
       }
 
-      if (this.moveJumpCharging && p.grounded) {
-        const chargeDuration = p.overdriveTimer > 0 ? 0.38 : 0.62;
-        p.jumpCharge = Math.min(1, p.jumpCharge + FIXED_DT / chargeDuration);
-      } else if (!p.grounded) {
-        p.jumpCharge = 0;
+      if (this.moveJumpCharging && p.jumpBoostTimer > 0 && !p.isSlamming) {
+        p.vel[1] += 40.0 * FIXED_DT;
+        p.jumpCharge = Math.min(1, p.jumpCharge + FIXED_DT * 3.8);
+      } else {
+        p.jumpCharge = Math.max(0, p.jumpCharge - FIXED_DT * 6.0);
       }
 
       this.integratePlayer();
@@ -698,7 +706,7 @@ export class Simulation {
     }
 
     this.wallChainCount = Math.min(8, this.wallChainCount + 1);
-    p.vel[1] = 22.0 + this.wallChainCount * 0.85;
+    p.vel[1] = 23.5 + this.wallChainCount * 0.9;
 
     const aimLen = Math.hypot(aimDirX, aimDirZ);
     const ax = aimLen > 0.05 ? aimDirX / aimLen : 0;
@@ -711,7 +719,10 @@ export class Simulation {
     p.onWall = false;
     p.canWallKick = false;
     p.isSlamming = false;
-    p.jumpCharge = 0;
+    p.jumpsUsed = 1;
+    p.airDashesLeft = p.maxAirDashes;
+    p.jumpBoostTimer = 0.18;
+    p.jumpCharge = 0.2;
 
     this.wallCoyoteTimer = 0;
     this.lastKickNormal[0] = wnX;
@@ -802,110 +813,89 @@ export class Simulation {
           this.executeWallKick(this.moveInputX, this.moveInputZ);
           break;
         }
-        if (p.grounded) {
-          const charge = Math.max(0, Math.min(1, Math.max(cmd.chargeRatio, p.jumpCharge)));
-          const odBoost = p.overdriveTimer > 0 ? 5.0 : 0;
-          p.vel[1] = HERO_JUMP_IMPULSE + charge * (stats.superJumpBonus + odBoost);
+        if (p.grounded || this.coyoteTimer > 0) {
+          p.jumpsUsed = 1;
+          this.coyoteTimer = 0;
           p.grounded = false;
-          p.jumpCharge = 0;
           p.isSlamming = false;
+          p.jumpBoostTimer = 0.25;
+          p.jumpCharge = 0.25;
 
-          if (charge >= 0.35) {
-            this.impactScratch[0] = p.pos[0];
-            this.impactScratch[1] = p.pos[1] + 0.3;
-            this.impactScratch[2] = p.pos[2];
+          const charge = Math.max(0, Math.min(1, cmd.chargeRatio));
+          const odBoost = p.overdriveTimer > 0 ? 4.5 : 0;
+          p.vel[1] = HERO_JUMP_IMPULSE + stats.superJumpBonus * 0.12 + charge * 6.0 + odBoost;
 
-            const result = this.city.applyRadialDamage(
-              this.impactScratch,
-              3.5 + charge * 2.4,
-              charge > 0.75 ? 2 : 1,
-              (16 + charge * 10) * stats.knockbackMult,
-              p.actorId,
-              'slam',
-              this.state.tick,
-              this.events,
-              this.debris,
-              this.rng,
-              this.queryScratch
-            );
-            if (result.xpEarned > 0) {
-              this.awardXp(result.xpEarned, this.comboStepsFromHits(result.hitCount));
-            }
+          this.actionEvents.push({
+            type: 'jump',
+            tick: this.state.tick,
+            actorId: p.actorId,
+            pos: [p.pos[0], p.pos[1], p.pos[2]],
+            power: 1,
+          });
+        } else if (p.jumpsUsed < p.maxJumps) {
+          p.jumpsUsed += 1;
+          const stage = p.jumpsUsed;
+          p.isSlamming = false;
+          p.dashTimer = 0;
+          p.jumpBoostTimer = 0.2;
+          p.jumpCharge = stage / p.maxJumps;
 
-            this.applyTrafficHit(
-              p.pos[0],
-              p.pos[1] + 0.5,
-              p.pos[2],
-              3.5 + charge * 2.4,
-              0,
-              14,
-              0
-            );
+          const baseVy = stage === 2 ? 21.5 : stage === 3 ? 23.8 : 26.8;
+          const odBoost = p.overdriveTimer > 0 ? 4.0 : 0;
+          p.vel[1] = Math.max(p.vel[1] * 0.28 + baseVy, baseVy) + odBoost;
 
-            for (let c = 0; c < 4; c++) {
-              const ang = (c / 4) * Math.PI * 2 + this.rng.nextRange(-0.3, 0.3);
-              const spd = this.rng.nextRange(4, 9) * (0.6 + charge);
-              this.debris.spawn(
-                DebrisVisualKind.SolidChunk,
-                p.pos[0] + Math.cos(ang) * 0.65,
-                p.pos[1] + 0.25,
-                p.pos[2] + Math.sin(ang) * 0.65,
-                Math.cos(ang) * spd,
-                this.rng.nextRange(6, 13),
-                Math.sin(ang) * spd,
-                this.rng.nextRange(0, 6.28),
-                this.rng.nextRange(0, 6.28),
-                this.rng.nextRange(0, 6.28),
-                this.rng.nextRange(-10, 10),
-                this.rng.nextRange(-10, 10),
-                this.rng.nextRange(-10, 10),
-                0.45,
-                0.24,
-                0.45,
-                0x64748b,
-                1.4
-              );
-            }
-
-            this.actionEvents.push({
-              type: 'super_jump',
-              tick: this.state.tick,
-              actorId: p.actorId,
-              pos: [p.pos[0], p.pos[1], p.pos[2]],
-              power: charge,
-            });
-          } else {
-            this.actionEvents.push({
-              type: 'jump',
-              tick: this.state.tick,
-              actorId: p.actorId,
-              pos: [p.pos[0], p.pos[1], p.pos[2]],
-              power: charge,
-            });
+          if (Math.hypot(this.moveInputX, this.moveInputZ) > 0.15) {
+            const airRedirectSpeed = (18.5 + stage * 1.2) * stats.speedMult * odSpeedMult;
+            p.vel[0] = p.vel[0] * 0.25 + this.moveInputX * airRedirectSpeed * 0.85;
+            p.vel[2] = p.vel[2] * 0.25 + this.moveInputZ * airRedirectSpeed * 0.85;
+            p.yaw = Math.atan2(this.moveInputX, this.moveInputZ);
           }
+
+          this.actionEvents.push({
+            type: 'jump',
+            tick: this.state.tick,
+            actorId: p.actorId,
+            pos: [p.pos[0], p.pos[1], p.pos[2]],
+            power: stage,
+          });
         }
         break;
       }
       case 'dash': {
-        if (p.dashCooldown <= 0 && p.dashTimer <= 0) {
-          const dirLen =
-            Math.sqrt(cmd.dir[0] * cmd.dir[0] + cmd.dir[2] * cmd.dir[2]) || 1;
+        if (
+          p.dashCooldown <= 0 &&
+          p.dashTimer <= 0 &&
+          (p.grounded || p.airDashesLeft > 0 || p.overdriveTimer > 0)
+        ) {
+          const dirLen = Math.hypot(cmd.dir[0], cmd.dir[1], cmd.dir[2]) || 1;
           const dx = cmd.dir[0] / dirLen;
+          const dy = cmd.dir[1] / dirLen;
           const dz = cmd.dir[2] / dirLen;
-          const dashSpeed = 36 * stats.speedMult * odSpeedMult;
+
+          const wasGrounded = p.grounded;
+          if (!wasGrounded && p.overdriveTimer <= 0) {
+            p.airDashesLeft = Math.max(0, p.airDashesLeft - 1);
+          }
+
+          const dashSpeed = 38 * stats.speedMult * odSpeedMult;
           p.vel[0] = dx * dashSpeed;
-          p.vel[1] = Math.max(p.vel[1], 3.5);
+          p.vel[1] = wasGrounded
+            ? Math.max(dy * dashSpeed, 4.0)
+            : Math.max(dy * dashSpeed, 8.5);
           p.vel[2] = dz * dashSpeed;
-          p.yaw = Math.atan2(dx, dz);
+          if (Math.hypot(dx, dz) > 0.05) {
+            p.yaw = Math.atan2(dx, dz);
+          }
           p.dashTimer = 0.24;
-          p.dashCooldown = p.overdriveTimer > 0 ? 0.32 : 0.65;
+          p.dashCooldown = p.overdriveTimer > 0 ? 0.22 : wasGrounded ? 0.45 : 0.26;
           p.isSlamming = false;
+          p.onWall = false;
           this.actionEvents.push({
             type: 'dash',
             tick: this.state.tick,
             actorId: p.actorId,
             pos: [p.pos[0], p.pos[1], p.pos[2]],
-            power: 1,
+            power: wasGrounded ? 1 : 2,
           });
         }
         break;
@@ -984,7 +974,7 @@ export class Simulation {
           p.vel[0] = dx * 22 * stats.speedMult * odSpeedMult;
           p.vel[2] = dz * 22 * stats.speedMult * odSpeedMult;
           if (!p.grounded) {
-            p.vel[1] = Math.max(p.vel[1], 4.5);
+            p.vel[1] = Math.max(p.vel[1], 7.5 + cmd.dir[1] * 14);
           }
 
           this.impactScratch[0] = p.pos[0] + dx * 2.2;
@@ -1106,6 +1096,8 @@ export class Simulation {
     p.wallNormal[0] = nx;
     p.wallNormal[1] = 0;
     p.wallNormal[2] = nz;
+    p.airDashesLeft = p.maxAirDashes;
+    p.jumpsUsed = Math.min(p.jumpsUsed, 1);
 
     this.wallContactNormal[0] = nx;
     this.wallContactNormal[1] = 0;
@@ -1113,7 +1105,7 @@ export class Simulation {
     this.wallCoyoteTimer = 0.18;
 
     if (changedNormal) {
-      this.wallRunBoostTimer = 0.45;
+      this.wallRunBoostTimer = 0.85;
     }
   }
 
@@ -1134,12 +1126,10 @@ export class Simulation {
       this.performPropSmash(1.25, false);
     }
 
-    const chargeScale = p.grounded && this.moveJumpCharging ? 0.72 : 1.0;
     const maxSpeed =
       (this.moveSprint ? HERO_SPRINT_SPEED : HERO_BASE_SPEED) *
       stats.speedMult *
-      odSpeedMult *
-      chargeScale;
+      odSpeedMult;
     const accel = p.grounded ? HERO_GROUND_ACCEL : HERO_AIR_ACCEL;
 
     const targetVx = this.moveInputX * maxSpeed;
@@ -1154,8 +1144,15 @@ export class Simulation {
       p.vel[2] *= damping;
     }
 
-    const gravScale = p.dashTimer > 0 ? 0.25 : 1.0;
+    const gravScale =
+      p.dashTimer > 0
+        ? 0.08
+        : !p.grounded && !p.isSlamming && Math.abs(p.vel[1]) < 6.0
+          ? 0.68
+          : 1.0;
     p.vel[1] += GRAVITY * gravScale * FIXED_DT;
+
+    const wasGrounded = p.grounded;
 
     p.pos[0] += p.vel[0] * FIXED_DT;
     p.pos[1] += p.vel[1] * FIXED_DT;
@@ -1322,7 +1319,12 @@ export class Simulation {
       this.wallChainCount = 0;
       this.wallCoyoteTimer = 0;
       this.wallRunBoostTimer = 0;
+      this.coyoteTimer = 0.14;
+      p.jumpsUsed = 0;
+      p.airDashesLeft = p.maxAirDashes;
       p.onWall = false;
+    } else if (wasGrounded && p.vel[1] <= 0) {
+      this.coyoteTimer = 0.14;
     }
 
     if (p.onWall && !p.grounded && !p.isSlamming) {
@@ -1336,9 +1338,16 @@ export class Simulation {
       const wnX = p.wallNormal[0];
       const wnZ = p.wallNormal[2];
       const dot = this.moveInputX * wnX + this.moveInputZ * wnZ;
+      const intoWall = -dot;
       const tanX = this.moveInputX - dot * wnX;
       const tanZ = this.moveInputZ - dot * wnZ;
       const tanLen = Math.hypot(tanX, tanZ);
+
+      if (intoWall > 0.32 && this.wallRunBoostTimer > 0) {
+        const climbSpeed = 15.8 * stats.speedMult * odSpeedMult;
+        p.vel[1] = Math.max(p.vel[1], climbSpeed);
+        p.yaw = Math.atan2(-wnX, -wnZ);
+      }
 
       if (tanLen > 0.25) {
         const tx = tanX / tanLen;
@@ -1351,6 +1360,11 @@ export class Simulation {
           p.vel[1] = Math.max(p.vel[1], 1.2);
         }
       }
+    } else if (wasOnWall && !p.onWall && !landedOnSurface && !p.isSlamming && p.vel[1] > -2.0) {
+      // Smooth rooftop ledge-mantle hop onto roof edge
+      p.vel[1] = Math.max(p.vel[1], 8.5);
+      p.vel[0] += -this.wallContactNormal[0] * 6.5;
+      p.vel[2] += -this.wallContactNormal[2] * 6.5;
     }
 
     p.canWallKick = !p.grounded && (p.onWall || this.wallCoyoteTimer > 0);

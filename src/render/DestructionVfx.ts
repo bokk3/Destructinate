@@ -482,6 +482,44 @@ export class DestructionVfx {
             isFire
           );
         }
+      } else if (ev.type === 'jump' && ev.power >= 2) {
+        const stage = Math.round(ev.power);
+        const ringHex = stage >= 4 ? 0xff5e3a : stage === 3 ? 0xfacc15 : 0x38f9ff;
+        this.spawnRing(
+          ev.pos[0],
+          ev.pos[1] + 0.1,
+          ev.pos[2],
+          0,
+          1,
+          0,
+          0.5,
+          2.4 + stage * 0.9,
+          0.32,
+          ringHex
+        );
+        this.spawnFlash(ev.pos[0], ev.pos[1] + 0.15, ev.pos[2], 1.8 + stage * 0.35, 0.09, ringHex);
+        if (stage >= 4) {
+          this.spawnDome(ev.pos[0], ev.pos[1] + 0.5, ev.pos[2], 0.8, 5.2, 0.32, 0xff5e3a);
+        }
+      } else if (ev.type === 'dash') {
+        const vx = p.vel[0];
+        const vy = p.vel[1];
+        const vz = p.vel[2];
+        const vLen = Math.hypot(vx, vy, vz);
+        if (vLen > 0.5) {
+          this.spawnRing(
+            ev.pos[0],
+            ev.pos[1] + 0.9,
+            ev.pos[2],
+            vx / vLen,
+            vy / vLen,
+            vz / vLen,
+            0.6,
+            3.6,
+            0.25,
+            0x38f9ff
+          );
+        }
       } else if (ev.type === 'super_jump') {
         this.spawnRing(
           ev.pos[0],

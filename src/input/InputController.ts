@@ -1,3 +1,4 @@
+import { FIXED_DT } from '../shared/constants';
 import type { Simulation } from '../sim/Simulation';
 import type {
   DashCmd,
@@ -16,18 +17,23 @@ export interface InputHudRefs {
   joystickKnob: HTMLElement;
   btnJump: HTMLButtonElement;
   btnJumpLabel: HTMLElement;
+  btnJumpSub: HTMLElement;
   jumpChargeCircle: SVGCircleElement;
   btnPunch: HTMLButtonElement;
   btnSlam: HTMLButtonElement;
   btnSlamLabel: HTMLElement;
   btnDash: HTMLButtonElement;
+  btnDashSub: HTMLElement;
   btnUlt: HTMLButtonElement;
   btnUltPct: HTMLElement;
+  aimReticle: HTMLElement;
 }
 
 const JOYSTICK_MAX_RADIUS = 52;
-const JOYSTICK_DEADZONE = 0.1;
+const JOYSTICK_DEADZONE = 0.09;
 const JUMP_RING_CIRCUMFERENCE = 2 * Math.PI * 36;
+const MIN_PITCH = -0.52;
+const MAX_PITCH = 1.12;
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -40,9 +46,20 @@ function wrapAngleDelta(delta: number): number {
   return d;
 }
 
+function formatJumpPips(jumpsUsed: number, maxJumps: number): string {
+  const remaining = Math.max(0, maxJumps - jumpsUsed);
+  return '•'.repeat(remaining) + '◦'.repeat(maxJumps - remaining);
+}
+
+function formatDashPips(airDashesLeft: number, maxAirDashes: number): string {
+  const remaining = Math.max(0, Math.min(maxAirDashes, airDashesLeft));
+  return '•'.repeat(remaining) + '◦'.repeat(maxAirDashes - remaining);
+}
+
 export class InputController {
   cameraYaw = 0;
-  cameraPitch = 0.42;
+  cameraPitch = 0.36;
+  cameraZoom = 1.0;
 
   private timeSinceManualLook = 10;
 
@@ -51,11 +68,22 @@ export class InputController {
   private joyOriginY = 0;
   private joyNormX = 0;
   private joyNormY = 0;
-  private joyMagnitude = 0;
 
   private cameraPointerId: number | null = null;
   private camLastX = 0;
   private camLastY = 0;
+
+  // Touch double-tap right half to 3D Dash
+  private lastCamTapTime = 0;
+  private lastCamTapX = 0;
+  private lastCamTapY = 0;
+  private camTouchStartX = 0;
+  private camTouchStartY = 0;
+
+  // Touch thumb-drag look while holding action buttons (JUMP / DASH / PUNCH)
+  private actionLookPointerId: number | null = null;
+  private actionLookLastX = 0;
+  private actionLookLastY = 0;
 
   private rightMouseDown = false;
   private rightDragMoved = false;
@@ -67,7 +95,8 @@ export class InputController {
   private jumpButtonPointerId: number | null = null;
   private jumpButtonHeld = false;
   private spaceHeld = false;
-  private jumpReleaseQueued = false;
+  private jumpQueued = false;
+  private jumpBufferTimer = 0;
   private wallKickQueued = false;
   private punchQueued = false;
   private slamQueued = false;
@@ -80,6 +109,9 @@ export class InputController {
   private lastHudChargeRounded = -1;
   private lastHudUltPct = -1;
   private lastHudUltActive = false;
+  private lastHudJumpStage = -1;
+  private lastHudDashPips = -1;
+  private lastHudReticleVisible = false;
 
   private readonly moveCmd: MoveCmd;
   private readonly jumpCmd: JumpCmd;
@@ -149,7 +181,8 @@ export class InputController {
       this.spaceHeld = false;
       this.jumpButtonHeld = false;
       this.rightMouseDown = false;
-      this.jumpReleaseQueued = false;
+      this.jumpQueued = false;
+      this.jumpBufferTimer = 0;
       this.wallKickQueued = false;
       this.punchQueued = false;
       this.slamQueued = false;
@@ -157,6 +190,7 @@ export class InputController {
       this.ultQueued = false;
       this.resetJoystick();
       this.cameraPointerId = null;
+      this.actionLookPointerId = null;
       if (document.pointerLockElement === this.hud.canvas && document.exitPointerLock) {
         try {
           document.exitPointerLock();
@@ -176,10 +210,12 @@ export class InputController {
         return;
       }
       if (e.code === 'Space' && !e.repeat) {
+        this.spaceHeld = true;
         if (this.latestPlayerRef.canWallKick) {
           this.wallKickQueued = true;
         } else {
-          this.spaceHeld = true;
+          this.jumpQueued = true;
+          this.jumpBufferTimer = 0.14;
         }
       } else if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && !e.repeat) {
         this.dashQueued = true;
@@ -187,7 +223,10 @@ export class InputController {
         this.dashQueued = true;
       } else if (e.code === 'KeyF' && !e.repeat) {
         this.punchQueued = true;
-      } else if (e.code === 'KeyC' && !e.repeat) {
+      } else if (
+        (e.code === 'KeyC' || e.code === 'ControlLeft' || e.code === 'ControlRight') &&
+        !e.repeat
+      ) {
         this.slamQueued = true;
       } else if ((e.code === 'KeyQ' || e.code === 'KeyR') && !e.repeat) {
         this.ultQueued = true;
@@ -197,10 +236,7 @@ export class InputController {
 
     window.addEventListener('keyup', (e) => {
       if (e.code === 'Space') {
-        if (this.spaceHeld) {
-          this.spaceHeld = false;
-          this.jumpReleaseQueued = true;
-        }
+        this.spaceHeld = false;
       }
       this.pressedKeys.delete(e.code);
     });
@@ -212,7 +248,17 @@ export class InputController {
       this.rightMouseDown = false;
       this.resetJoystick();
       this.cameraPointerId = null;
+      this.actionLookPointerId = null;
     });
+
+    window.addEventListener(
+      'wheel',
+      (e) => {
+        if (this.modalOpen) return;
+        this.cameraZoom = clamp(this.cameraZoom + e.deltaY * 0.0008, 0.68, 1.45);
+      },
+      { passive: true }
+    );
 
     canvas.addEventListener('pointerdown', (e) => {
       if (this.modalOpen) return;
@@ -229,6 +275,9 @@ export class InputController {
               // Ignore environments blocking pointer lock
             }
           }
+        } else if (e.button === 1) {
+          e.preventDefault();
+          this.dashQueued = true;
         } else if (e.button === 2) {
           if (document.pointerLockElement === canvas) {
             this.slamQueued = true;
@@ -253,6 +302,8 @@ export class InputController {
         this.cameraPointerId = e.pointerId;
         this.camLastX = e.clientX;
         this.camLastY = e.clientY;
+        this.camTouchStartX = e.clientX;
+        this.camTouchStartY = e.clientY;
       }
     });
 
@@ -268,7 +319,7 @@ export class InputController {
         }
         if (document.pointerLockElement === canvas || this.rightMouseDown) {
           this.cameraYaw -= e.movementX * 0.0042;
-          this.cameraPitch = clamp(this.cameraPitch + e.movementY * 0.0035, 0.1, 1.15);
+          this.cameraPitch = clamp(this.cameraPitch + e.movementY * 0.0038, MIN_PITCH, MAX_PITCH);
           this.timeSinceManualLook = 0;
         }
         return;
@@ -281,8 +332,16 @@ export class InputController {
         const dy = e.clientY - this.camLastY;
         this.camLastX = e.clientX;
         this.camLastY = e.clientY;
-        this.cameraYaw -= dx * 0.0055;
-        this.cameraPitch = clamp(this.cameraPitch + dy * 0.0045, 0.1, 1.15);
+        this.cameraYaw -= dx * 0.0058;
+        this.cameraPitch = clamp(this.cameraPitch + dy * 0.0048, MIN_PITCH, MAX_PITCH);
+        this.timeSinceManualLook = 0;
+      } else if (e.pointerId === this.actionLookPointerId) {
+        const dx = e.clientX - this.actionLookLastX;
+        const dy = e.clientY - this.actionLookLastY;
+        this.actionLookLastX = e.clientX;
+        this.actionLookLastY = e.clientY;
+        this.cameraYaw -= dx * 0.0048;
+        this.cameraPitch = clamp(this.cameraPitch + dy * 0.0042, MIN_PITCH, MAX_PITCH);
         this.timeSinceManualLook = 0;
       }
     });
@@ -300,14 +359,32 @@ export class InputController {
       if (e.pointerId === this.joystickPointerId) {
         this.resetJoystick();
       } else if (e.pointerId === this.cameraPointerId) {
+        const drift = Math.hypot(e.clientX - this.camTouchStartX, e.clientY - this.camTouchStartY);
+        if (drift < 24) {
+          const now = performance.now();
+          if (
+            now - this.lastCamTapTime < 260 &&
+            Math.hypot(e.clientX - this.lastCamTapX, e.clientY - this.lastCamTapY) < 42
+          ) {
+            this.dashQueued = true;
+            this.lastCamTapTime = 0;
+          } else {
+            this.lastCamTapTime = now;
+            this.lastCamTapX = e.clientX;
+            this.lastCamTapY = e.clientY;
+          }
+        }
         this.cameraPointerId = null;
+      }
+      if (e.pointerId === this.actionLookPointerId) {
+        this.actionLookPointerId = null;
       }
     };
 
     window.addEventListener('pointerup', releasePointer);
     window.addEventListener('pointercancel', releasePointer);
 
-    // JUMP / WALL KICK
+    // JUMP / MULTI-JUMP / WALL KICK (fires instantly on press + supports hold boost & thumb-drag look)
     btnJump.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
       e.preventDefault();
@@ -318,13 +395,18 @@ export class InputController {
           // Ignore
         }
       }
+      this.jumpButtonPointerId = e.pointerId;
+      this.jumpButtonHeld = true;
       if (this.latestPlayerRef.canWallKick) {
         this.wallKickQueued = true;
-        this.jumpButtonHeld = false;
-        this.jumpButtonPointerId = null;
       } else {
-        this.jumpButtonPointerId = e.pointerId;
-        this.jumpButtonHeld = true;
+        this.jumpQueued = true;
+        this.jumpBufferTimer = 0.14;
+      }
+      if (e.pointerType !== 'mouse' && this.actionLookPointerId === null) {
+        this.actionLookPointerId = e.pointerId;
+        this.actionLookLastX = e.clientX;
+        this.actionLookLastY = e.clientY;
       }
       btnJump.classList.add('pressed');
     });
@@ -332,40 +414,50 @@ export class InputController {
     const releaseJumpBtn = (e: PointerEvent) => {
       e.stopPropagation();
       btnJump.classList.remove('pressed');
-      if (this.jumpButtonPointerId === e.pointerId && this.jumpButtonHeld) {
+      if (this.jumpButtonPointerId === e.pointerId) {
         this.jumpButtonHeld = false;
         this.jumpButtonPointerId = null;
-        this.jumpReleaseQueued = true;
+      }
+      if (this.actionLookPointerId === e.pointerId) {
+        this.actionLookPointerId = null;
       }
     };
     btnJump.addEventListener('pointerup', releaseJumpBtn);
     btnJump.addEventListener('pointercancel', releaseJumpBtn);
 
-    const bindTapBtn = (btn: HTMLButtonElement, onTap: () => void) => {
+    const bindTapBtn = (btn: HTMLButtonElement, allowThumbLook: boolean, onTap: () => void) => {
       btn.addEventListener('pointerdown', (e) => {
         e.stopPropagation();
         e.preventDefault();
+        if (allowThumbLook && e.pointerType !== 'mouse' && this.actionLookPointerId === null) {
+          this.actionLookPointerId = e.pointerId;
+          this.actionLookLastX = e.clientX;
+          this.actionLookLastY = e.clientY;
+        }
         onTap();
         btn.classList.add('pressed');
       });
       const rel = (e: PointerEvent) => {
         e.stopPropagation();
         btn.classList.remove('pressed');
+        if (this.actionLookPointerId === e.pointerId) {
+          this.actionLookPointerId = null;
+        }
       };
       btn.addEventListener('pointerup', rel);
       btn.addEventListener('pointercancel', rel);
     };
 
-    bindTapBtn(btnPunch, () => {
+    bindTapBtn(btnPunch, true, () => {
       this.punchQueued = true;
     });
-    bindTapBtn(btnSlam, () => {
+    bindTapBtn(btnSlam, false, () => {
       this.slamQueued = true;
     });
-    bindTapBtn(btnDash, () => {
+    bindTapBtn(btnDash, true, () => {
       this.dashQueued = true;
     });
-    bindTapBtn(btnUlt, () => {
+    bindTapBtn(btnUlt, false, () => {
       this.ultQueued = true;
     });
   }
@@ -383,14 +475,12 @@ export class InputController {
     if (rawMag <= JOYSTICK_DEADZONE) {
       this.joyNormX = 0;
       this.joyNormY = 0;
-      this.joyMagnitude = 0;
     } else {
       const remapped = (rawMag - JOYSTICK_DEADZONE) / (1 - JOYSTICK_DEADZONE);
       const unitX = dist > 0.001 ? dx / dist : 0;
       const unitY = dist > 0.001 ? dy / dist : 0;
       this.joyNormX = unitX * remapped;
       this.joyNormY = unitY * remapped;
-      this.joyMagnitude = remapped;
     }
 
     const base = this.hud.joystickBase;
@@ -406,14 +496,19 @@ export class InputController {
     this.joystickPointerId = null;
     this.joyNormX = 0;
     this.joyNormY = 0;
-    this.joyMagnitude = 0;
     this.hud.joystickBase.classList.remove('active');
     this.hud.joystickKnob.style.transform = 'translate3d(0px, 0px, 0)';
   }
 
   updateCameraAutoAlign(dt: number, player: PlayerSimState): void {
     this.timeSinceManualLook += dt;
-    if (this.cameraPointerId !== null || this.rightMouseDown) return;
+    if (
+      this.cameraPointerId !== null ||
+      this.actionLookPointerId !== null ||
+      this.rightMouseDown
+    ) {
+      return;
+    }
     if (this.timeSinceManualLook < 0.85) return;
 
     const speed = Math.hypot(player.vel[0], player.vel[2]);
@@ -435,6 +530,10 @@ export class InputController {
     const p = sim.state.player;
     this.latestPlayerRef.canWallKick = p.canWallKick;
 
+    if (this.jumpBufferTimer > 0) {
+      this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - FIXED_DT);
+    }
+
     let localRight = this.joyNormX;
     let localBack = this.joyNormY;
 
@@ -454,15 +553,17 @@ export class InputController {
     const worldX = localRight * cosY + localBack * sinY;
     const worldZ = -localRight * sinY + localBack * cosY;
 
-    const keySprint =
-      this.pressedKeys.has('ShiftLeft') || this.pressedKeys.has('ShiftRight');
-    const isSprinting = keySprint || this.joyMagnitude > 0.68;
+    // Auto-sprint at full hero speed when pushing stick/WASD strongly
+    const isSprinting =
+      localLen > 0.52 ||
+      this.pressedKeys.has('ShiftLeft') ||
+      this.pressedKeys.has('ShiftRight');
 
     this.moveCmd.tick = sim.state.tick;
     this.moveCmd.moveX = worldX;
     this.moveCmd.moveZ = worldZ;
     this.moveCmd.sprint = isSprinting;
-    this.moveCmd.jumpCharging = (this.spaceHeld || this.jumpButtonHeld) && p.grounded;
+    this.moveCmd.jumpCharging = this.spaceHeld || this.jumpButtonHeld;
     this.moveCmd.yaw = localLen > 0.05 ? Math.atan2(worldX, worldZ) : p.yaw;
 
     transport.sendCommand(this.moveCmd);
@@ -470,6 +571,8 @@ export class InputController {
     const hasMove = localLen > 0.12;
     const aimX = hasMove ? worldX : -sinY;
     const aimZ = hasMove ? worldZ : -cosY;
+    const lookElev = clamp(0.26 - this.cameraPitch, -0.18, 0.88);
+    const elevSin = Math.sin(lookElev);
 
     if (this.ultQueued) {
       this.ultQueued = false;
@@ -489,11 +592,15 @@ export class InputController {
       transport.sendCommand(this.wallKickCmd);
     }
 
-    if (this.jumpReleaseQueued) {
-      this.jumpReleaseQueued = false;
-      this.jumpCmd.tick = sim.state.tick;
-      this.jumpCmd.chargeRatio = p.jumpCharge;
-      transport.sendCommand(this.jumpCmd);
+    const wantBufferedJump = this.jumpBufferTimer > 0 && p.grounded;
+    if (this.jumpQueued || wantBufferedJump) {
+      this.jumpQueued = false;
+      if (p.grounded || p.jumpsUsed < p.maxJumps) {
+        this.jumpBufferTimer = 0;
+        this.jumpCmd.tick = sim.state.tick;
+        this.jumpCmd.chargeRatio = 0;
+        transport.sendCommand(this.jumpCmd);
+      }
     }
 
     if (this.slamQueued) {
@@ -508,7 +615,7 @@ export class InputController {
       this.punchQueued = false;
       this.punchCmd.tick = sim.state.tick;
       this.punchCmd.dir[0] = aimX;
-      this.punchCmd.dir[1] = 0;
+      this.punchCmd.dir[1] = Math.max(0, elevSin * 0.6);
       this.punchCmd.dir[2] = aimZ;
       this.punchCmd.airSlam = false;
       transport.sendCommand(this.punchCmd);
@@ -516,20 +623,44 @@ export class InputController {
 
     if (this.dashQueued) {
       this.dashQueued = false;
+      const dashElevY = !p.grounded ? Math.max(0.24, elevSin) : Math.max(0.08, elevSin);
+      const horizScale = Math.sqrt(Math.max(0.15, 1 - dashElevY * dashElevY));
       this.dashCmd.tick = sim.state.tick;
-      this.dashCmd.dir[0] = aimX;
-      this.dashCmd.dir[1] = 0;
-      this.dashCmd.dir[2] = aimZ;
+      this.dashCmd.dir[0] = aimX * horizScale;
+      this.dashCmd.dir[1] = dashElevY;
+      this.dashCmd.dir[2] = aimZ * horizScale;
       transport.sendCommand(this.dashCmd);
     }
   }
 
   syncHud(player: PlayerSimState): void {
+    const reticleVisible =
+      document.pointerLockElement === this.hud.canvas && !this.modalOpen;
+    if (reticleVisible !== this.lastHudReticleVisible) {
+      this.lastHudReticleVisible = reticleVisible;
+      this.hud.aimReticle.classList.toggle('visible', reticleVisible);
+    }
+
     const wallReady = player.canWallKick;
-    if (wallReady !== this.lastHudWallReady) {
+    const jumpStage = wallReady ? -1 : player.jumpsUsed;
+    if (wallReady !== this.lastHudWallReady || jumpStage !== this.lastHudJumpStage) {
       this.lastHudWallReady = wallReady;
+      this.lastHudJumpStage = jumpStage;
       this.hud.btnJump.classList.toggle('wall-ready', wallReady);
-      this.hud.btnJumpLabel.textContent = wallReady ? 'KICK' : 'JUMP';
+      if (wallReady) {
+        this.hud.btnJumpLabel.textContent = 'KICK!';
+        this.hud.btnJumpSub.textContent = 'WALL';
+      } else {
+        this.hud.btnJumpLabel.textContent =
+          player.jumpsUsed === 1
+            ? '2x JUMP'
+            : player.jumpsUsed === 2
+              ? '3x JUMP'
+              : player.jumpsUsed === 3
+                ? '4x QUAD!'
+                : 'JUMP';
+        this.hud.btnJumpSub.textContent = formatJumpPips(player.jumpsUsed, player.maxJumps);
+      }
     }
 
     const airborne = !player.grounded;
@@ -539,10 +670,17 @@ export class InputController {
       this.hud.btnSlamLabel.textContent = airborne ? 'SLAM' : 'STOMP';
     }
 
-    const dashCooling = player.dashCooldown > 0.01;
+    const dashCooling =
+      player.dashCooldown > 0.01 ||
+      (!player.grounded && player.airDashesLeft <= 0 && player.overdriveTimer <= 0);
     if (dashCooling !== this.lastHudDashCooling) {
       this.lastHudDashCooling = dashCooling;
       this.hud.btnDash.classList.toggle('cooling', dashCooling);
+    }
+    const dashPips = player.grounded ? player.maxAirDashes : player.airDashesLeft;
+    if (dashPips !== this.lastHudDashPips) {
+      this.lastHudDashPips = dashPips;
+      this.hud.btnDashSub.textContent = formatDashPips(dashPips, player.maxAirDashes);
     }
 
     const chargeRounded = Math.round(player.jumpCharge * 100);

@@ -314,10 +314,10 @@ export class SoundEngine {
       const ev = actionEvents[i];
       switch (ev.type) {
         case 'jump':
-          this.playJump(false);
+          this.playJump(false, Math.max(1, Math.round(ev.power || 1)));
           break;
         case 'super_jump':
-          this.playJump(true);
+          this.playJump(true, 2);
           break;
         case 'wallkick':
           this.playWallKick();
@@ -483,23 +483,43 @@ export class SoundEngine {
     src.start(now, Math.random() * 0.5, 0.4);
   }
 
-  private playJump(isSuper: boolean): void {
+  private playJump(isSuper: boolean, stage = 1): void {
     const ctx = this.ctx;
     const dest = this.masterGain;
     if (!ctx || !dest) return;
     const now = ctx.currentTime;
 
+    const s = Math.max(1, Math.min(4, stage));
+    const startFreq = isSuper ? 120 : 165 + (s - 1) * 65;
+    const endFreq = isSuper ? 440 : 340 + (s - 1) * 160;
+    const dur = isSuper ? 0.22 : 0.13 + (s - 1) * 0.02;
+
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(isSuper ? 120 : 170, now);
-    osc.frequency.exponentialRampToValueAtTime(isSuper ? 440 : 340, now + (isSuper ? 0.22 : 0.12));
-    gain.gain.setValueAtTime(isSuper ? 0.2 : 0.12, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + (isSuper ? 0.24 : 0.14));
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
+    gain.gain.setValueAtTime(isSuper ? 0.2 : 0.12 + (s - 1) * 0.02, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur + 0.03);
     osc.connect(gain);
     gain.connect(dest);
     osc.start(now);
-    osc.stop(now + 0.25);
+    osc.stop(now + dur + 0.04);
+
+    if (s >= 2) {
+      // Rising fifth harmonic chime per Double / Triple / Quadruple Jump stage
+      const chimeOsc = ctx.createOscillator();
+      const chimeGain = ctx.createGain();
+      chimeOsc.type = s >= 4 ? 'sawtooth' : 'sine';
+      chimeOsc.frequency.setValueAtTime(endFreq * 1.25, now);
+      chimeOsc.frequency.exponentialRampToValueAtTime(endFreq * 1.5, now + 0.16);
+      chimeGain.gain.setValueAtTime(0.09, now);
+      chimeGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      chimeOsc.connect(chimeGain);
+      chimeGain.connect(dest);
+      chimeOsc.start(now);
+      chimeOsc.stop(now + 0.19);
+    }
 
     if (isSuper) {
       this.playLayeredImpact(0.8, false, false);

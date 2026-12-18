@@ -15,6 +15,9 @@
     <div id="app">
       <canvas id="game-canvas"></canvas>
 
+      <!-- Subtle Pointer-Lock Aim Reticle -->
+      <div id="aim-reticle" aria-hidden="true"></div>
+
       <!-- Floating +XP Popup Pool -->
       <div id="xp-popup-layer" aria-hidden="true"></div>
 
@@ -181,7 +184,7 @@
 
           <button id="btn-dash" class="action-btn btn-dash" type="button" aria-label="Dash">
             <span class="btn-title">DASH</span>
-            <span class="btn-sub">SHIFT</span>
+            <span id="btn-dash-sub" class="btn-sub">••</span>
           </button>
 
           <button id="btn-slam" class="action-btn btn-slam" type="button" aria-label="Slam or Stomp">
@@ -200,13 +203,13 @@
               <circle id="jump-charge-circle" class="charge-ring-fg" cx="42" cy="42" r="36" />
             </svg>
             <span id="btn-jump-label" class="btn-title">JUMP</span>
-            <span class="btn-sub">HOLD</span>
+            <span id="btn-jump-sub" class="btn-sub">••••</span>
           </button>
         </div>
       </div>
 
       <div id="controls-hint">
-        WASD: Move · Space (Hold=Super / Wall=Kick) · Click/F: 3-Hit Punch · R-Click/C: Slam · Shift: Dash · Q: Hypernova
+        WASD: Sprint · Space (x4): Quad Jump (Hold=Boost) · Shift/E: 3D Air Dash (x2) · Click: Punch · R-Click/C: Slam · Scroll: Zoom
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
