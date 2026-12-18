@@ -297,7 +297,45 @@ function buildHeroPlaza(
     );
   }
 
-  // Two starter parked cars right outside the plaza curb for instant launch satisfaction
+  // Two starter hydrants & four colorful parked cars around the plaza curb for instant carnage
+  cells.push(
+    makeCell(
+      CellKind.Hydrant,
+      -1,
+      0,
+      0,
+      0,
+      -11.8,
+      SIDEWALK_HEIGHT + 0.48,
+      0,
+      0.32,
+      0.48,
+      0.32,
+      0,
+      0xef4444,
+      1,
+      50
+    )
+  );
+  cells.push(
+    makeCell(
+      CellKind.Hydrant,
+      -1,
+      0,
+      0,
+      0,
+      11.8,
+      SIDEWALK_HEIGHT + 0.48,
+      0,
+      0.32,
+      0.48,
+      0.32,
+      0,
+      0xef4444,
+      1,
+      50
+    )
+  );
   cells.push(
     makeCell(
       CellKind.Car,
@@ -332,6 +370,44 @@ function buildHeroPlaza(
       2.0,
       Math.PI,
       0xffbe0b,
+      1,
+      120
+    )
+  );
+  cells.push(
+    makeCell(
+      CellKind.Car,
+      -1,
+      0,
+      0,
+      0,
+      4.5,
+      0.68,
+      -14.9,
+      2.0,
+      0.68,
+      1.05,
+      Math.PI * 0.5,
+      0x00bbf9,
+      1,
+      120
+    )
+  );
+  cells.push(
+    makeCell(
+      CellKind.Car,
+      -1,
+      0,
+      0,
+      0,
+      -4.5,
+      0.68,
+      14.9,
+      2.0,
+      0.68,
+      1.05,
+      -Math.PI * 0.5,
+      0x06d6a0,
       1,
       120
     )
@@ -561,8 +637,47 @@ function buildModularBuilding(
   const midZ = Math.floor((minZ + maxZ) * 0.5);
   const roofTopY = roofBaseY + 0.56;
 
-  // Water tower on apartments/midrises, AC units on all rooftops
-  if (archetype !== 'glass_tower' || rng.next() < 0.35) {
+  // Water tower on apartments/midrises, or sleek skyscraper penthouse spire crown on tall towers
+  if (archetype === 'glass_tower' && floors >= 7) {
+    cells.push(
+      makeCell(
+        CellKind.Pillar,
+        buildingId,
+        floors + 1,
+        midX,
+        midZ,
+        originX + midX * CELL_SIZE,
+        roofTopY + 1.5,
+        originZ + midZ * CELL_SIZE,
+        1.1,
+        1.5,
+        1.1,
+        0,
+        frameColor,
+        2,
+        110
+      )
+    );
+    cells.push(
+      makeCell(
+        CellKind.Lamppost,
+        buildingId,
+        floors + 1,
+        midX,
+        midZ,
+        originX + midX * CELL_SIZE,
+        roofTopY + 5.2,
+        originZ + midZ * CELL_SIZE,
+        0.35,
+        2.2,
+        0.35,
+        0,
+        0x38f9ff,
+        1,
+        90
+      )
+    );
+  } else if (archetype !== 'glass_tower' || rng.next() < 0.45) {
     cells.push(
       makeCell(
         CellKind.WaterTower,

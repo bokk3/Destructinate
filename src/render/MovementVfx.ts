@@ -3,8 +3,8 @@ import type { Simulation } from '../sim/Simulation';
 import type { HeroActionEvent } from '../sim/protocol';
 import { TMP_COLOR, TMP_EULER, TMP_MAT4, TMP_QUAT, TMP_VEC3_A, TMP_VEC3_B } from './scratch';
 
-const MAX_CRACK_DECALS = 24;
-const MAX_SPARK_PARTICLES = 96;
+const MAX_CRACK_DECALS = 32;
+const MAX_SPARK_PARTICLES = 220;
 
 function createCrackDecalTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -17,40 +17,43 @@ function createCrackDecalTexture(): THREE.CanvasTexture {
     const cx = 64;
     const cy = 64;
 
-    // Subtle dark impact crater core
-    const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, 60);
-    grad.addColorStop(0, 'rgba(15, 23, 42, 0.72)');
-    grad.addColorStop(0.45, 'rgba(30, 41, 59, 0.35)');
-    grad.addColorStop(1, 'rgba(30, 41, 59, 0)');
+    // Dark impact crater core
+    const grad = ctx.createRadialGradient(cx, cy, 3, cx, cy, 60);
+    grad.addColorStop(0, 'rgba(10, 15, 30, 0.82)');
+    grad.addColorStop(0.42, 'rgba(24, 34, 52, 0.44)');
+    grad.addColorStop(1, 'rgba(24, 34, 52, 0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(cx, cy, 60, 0, Math.PI * 2);
     ctx.fill();
 
     // Jagged spiderweb fracture lines
-    ctx.strokeStyle = 'rgba(10, 14, 24, 0.9)';
+    ctx.strokeStyle = 'rgba(8, 12, 22, 0.94)';
     ctx.lineCap = 'round';
-    const spokes = 9;
+    const spokes = 11;
     for (let i = 0; i < spokes; i++) {
-      const baseAngle = (i / spokes) * Math.PI * 2 + (i % 2) * 0.14;
-      ctx.lineWidth = i % 2 === 0 ? 3.2 : 2.0;
+      const baseAngle = (i / spokes) * Math.PI * 2 + (i % 2) * 0.12;
+      ctx.lineWidth = i % 2 === 0 ? 3.2 : 1.9;
       ctx.beginPath();
       ctx.moveTo(cx, cy);
-      let r = 8;
+      let r = 6;
       let ang = baseAngle;
-      while (r < 58) {
-        r += 11 + (i % 3) * 3;
-        ang += (i % 2 === 0 ? 1 : -1) * 0.14;
+      while (r < 59) {
+        r += 10 + (i % 3) * 3;
+        ang += (i % 2 === 0 ? 1 : -1) * 0.15;
         ctx.lineTo(cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
       }
       ctx.stroke();
     }
 
-    // Concentric fracture ring
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.6)';
+    // Concentric fracture rings
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.65)';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.arc(cx, cy, 26, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 22, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy, 40, 0, Math.PI * 2);
     ctx.stroke();
   }
 
@@ -81,7 +84,7 @@ export class MovementVfx {
   private readonly crackAge = new Float32Array(MAX_CRACK_DECALS);
   private crackCursor = 0;
 
-  // 3. Pooled Wall-Scrape / Dash / Kick Sparks
+  // 3. Pooled Additive Energy Sparks, Punch Arcs & Comet Trails
   private readonly sparkMesh: THREE.InstancedMesh;
   private readonly sparkActive = new Uint8Array(MAX_SPARK_PARTICLES);
   private readonly sparkPosX = new Float32Array(MAX_SPARK_PARTICLES);
@@ -93,6 +96,7 @@ export class MovementVfx {
   private readonly sparkScale = new Float32Array(MAX_SPARK_PARTICLES);
   private readonly sparkAge = new Float32Array(MAX_SPARK_PARTICLES);
   private readonly sparkMaxAge = new Float32Array(MAX_SPARK_PARTICLES);
+  private readonly sparkGravity = new Float32Array(MAX_SPARK_PARTICLES);
   private readonly sparkColor = new Uint32Array(MAX_SPARK_PARTICLES);
   private sparkCursor = 0;
 
@@ -102,22 +106,22 @@ export class MovementVfx {
 
   constructor() {
     // Super Jump Charge Ring
-    const ringGeom = new THREE.RingGeometry(0.95, 1.25, 28);
+    const ringGeom = new THREE.RingGeometry(0.92, 1.28, 32);
     ringGeom.rotateX(-Math.PI / 2);
-    const discGeom = new THREE.CircleGeometry(0.95, 24);
+    const discGeom = new THREE.CircleGeometry(0.92, 24);
     discGeom.rotateX(-Math.PI / 2);
 
     this.chargeRingMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     this.chargeDiscMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.28,
+      opacity: 0.3,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -144,12 +148,20 @@ export class MovementVfx {
     this.crackMesh.count = 0;
     this.group.add(this.crackMesh);
 
-    // Wall/Dash Sparks
-    const sparkGeom = new THREE.BoxGeometry(0.24, 0.24, 0.24);
-    const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    // Additive Diamond Energy Sparks & Trails
+    const sparkGeom = new THREE.OctahedronGeometry(0.2, 0);
+    const sparkMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
     this.sparkMesh = new THREE.InstancedMesh(sparkGeom, sparkMat, MAX_SPARK_PARTICLES);
     this.sparkMesh.frustumCulled = false;
     this.sparkMesh.count = 0;
+    TMP_COLOR.setHex(0xffffff);
+    this.sparkMesh.setColorAt(0, TMP_COLOR);
     this.group.add(this.sparkMesh);
 
     this.disposableGeoms.push(ringGeom, discGeom, decalGeom, sparkGeom);
@@ -178,7 +190,8 @@ export class MovementVfx {
     vz: number,
     scale: number,
     maxAge: number,
-    colorHex: number
+    colorHex: number,
+    gravity = 18
   ): void {
     const slot = this.sparkCursor;
     this.sparkCursor = (this.sparkCursor + 1) % MAX_SPARK_PARTICLES;
@@ -193,6 +206,7 @@ export class MovementVfx {
     this.sparkScale[slot] = scale;
     this.sparkAge[slot] = 0;
     this.sparkMaxAge[slot] = maxAge;
+    this.sparkGravity[slot] = gravity;
     this.sparkColor[slot] = colorHex;
   }
 
@@ -207,17 +221,17 @@ export class MovementVfx {
     const p = sim.state.player;
     this.chargePulseTime += dt;
 
-    // 1. Update Super Jump Charge Ring
+    // 1. Update Super Jump Charge Ring + Inward Energy Motes
     if (p.jumpCharge > 0.02 && p.grounded) {
       this.chargeGroup.visible = true;
       this.chargeGroup.position.set(heroInterpPos.x, surfaceY + 0.06, heroInterpPos.z);
 
-      const pulse = 1 + Math.sin(this.chargePulseTime * 22) * 0.06;
-      const ringScale = (0.85 + p.jumpCharge * 1.75) * pulse;
+      const pulse = 1 + Math.sin(this.chargePulseTime * 24) * 0.07;
+      const ringScale = (0.85 + p.jumpCharge * 1.85) * pulse;
       this.chargeOuterRing.scale.set(ringScale, 1, ringScale);
-      this.chargeOuterRing.rotation.y += dt * (2.5 + p.jumpCharge * 5);
+      this.chargeOuterRing.rotation.y += dt * (2.8 + p.jumpCharge * 5.5);
 
-      const innerScale = 0.5 + p.jumpCharge * 1.45;
+      const innerScale = 0.5 + p.jumpCharge * 1.5;
       this.chargeInnerDisc.scale.set(innerScale, 1, innerScale);
 
       if (p.jumpCharge > 0.8) {
@@ -230,7 +244,24 @@ export class MovementVfx {
         this.chargeRingMat.color.setHex(0x38bdf8);
         this.chargeDiscMat.color.setHex(0x38bdf8);
       }
-      this.chargeDiscMat.opacity = 0.2 + p.jumpCharge * 0.35;
+      this.chargeDiscMat.opacity = 0.22 + p.jumpCharge * 0.38;
+
+      if (particleScale > 0.4 && Math.random() < 0.65) {
+        const ang = Math.random() * Math.PI * 2;
+        const r = 1.2 + p.jumpCharge * 1.4;
+        this.spawnSpark(
+          heroInterpPos.x + Math.cos(ang) * r,
+          surfaceY + 0.15,
+          heroInterpPos.z + Math.sin(ang) * r,
+          -Math.cos(ang) * 4.5,
+          3.5 + p.jumpCharge * 5,
+          -Math.sin(ang) * 4.5,
+          0.7 + p.jumpCharge * 0.4,
+          0.26,
+          p.jumpCharge > 0.75 ? 0xff6b35 : 0x38f9ff,
+          0
+        );
+      }
     } else {
       this.chargeGroup.visible = false;
     }
@@ -240,90 +271,185 @@ export class MovementVfx {
       const ev = actionEvents[i];
       if (ev.type === 'super_jump') {
         const groundY = sim.getGroundHeightAt(ev.pos[0], ev.pos[2], ev.pos[1]);
-        this.spawnCrackDecal(ev.pos[0], groundY + 0.035, ev.pos[2], 3.0 + ev.power * 2.0, ev.tick);
-        const burstCount = Math.max(4, Math.round(10 * particleScale));
+        this.spawnCrackDecal(ev.pos[0], groundY + 0.035, ev.pos[2], 3.4 + ev.power * 2.4, ev.tick);
+        const burstCount = Math.max(6, Math.round(16 * particleScale));
         for (let b = 0; b < burstCount; b++) {
           const ang = (b / burstCount) * Math.PI * 2;
           this.spawnSpark(
             ev.pos[0],
             ev.pos[1] + 0.3,
             ev.pos[2],
-            Math.cos(ang) * 14,
-            4 + (b % 3) * 3,
-            Math.sin(ang) * 14,
-            0.9,
-            0.35,
+            Math.cos(ang) * 16,
+            5 + (b % 3) * 3.5,
+            Math.sin(ang) * 16,
+            1.05,
+            0.38,
             b % 2 === 0 ? 0xfacc15 : 0x38f9ff
           );
         }
       } else if (ev.type === 'slam' && ev.power >= 0.9) {
         const groundY = sim.getGroundHeightAt(ev.pos[0], ev.pos[2], ev.pos[1]);
-        this.spawnCrackDecal(ev.pos[0], groundY + 0.04, ev.pos[2], 6.4, ev.tick);
-        const burstCount = Math.max(6, Math.round(14 * particleScale));
+        this.spawnCrackDecal(ev.pos[0], groundY + 0.04, ev.pos[2], 7.2, ev.tick);
+        const burstCount = Math.max(8, Math.round(22 * particleScale));
         for (let b = 0; b < burstCount; b++) {
           const ang = (b / burstCount) * Math.PI * 2;
           this.spawnSpark(
             ev.pos[0],
             ev.pos[1] + 0.35,
             ev.pos[2],
-            Math.cos(ang) * 20,
-            6 + (b % 4) * 3,
-            Math.sin(ang) * 20,
-            1.15,
-            0.4,
-            b % 2 === 0 ? 0xff5e3a : 0xfef08a
+            Math.cos(ang) * 23,
+            7 + (b % 4) * 3.5,
+            Math.sin(ang) * 23,
+            1.3,
+            0.44,
+            b % 3 === 0 ? 0xffffff : b % 2 === 0 ? 0xff5e3a : 0xfacc15
           );
         }
       } else if (ev.type === 'wallkick') {
-        const burstCount = Math.max(4, Math.round(10 * particleScale));
+        const burstCount = Math.max(6, Math.round(14 * particleScale));
         for (let b = 0; b < burstCount; b++) {
           const ang = (b / burstCount) * Math.PI * 2;
           this.spawnSpark(
             ev.pos[0],
             ev.pos[1] + 0.9,
             ev.pos[2],
-            Math.cos(ang) * 12,
-            3 + (b % 3) * 3,
-            Math.sin(ang) * 12,
-            0.85,
-            0.32,
+            Math.cos(ang) * 14,
+            3.5 + (b % 3) * 3,
+            Math.sin(ang) * 14,
+            0.95,
+            0.34,
             b % 2 === 0 ? 0x38f9ff : 0xfef08a
+          );
+        }
+      } else if (ev.type === 'dash') {
+        const burstCount = Math.max(5, Math.round(12 * particleScale));
+        for (let b = 0; b < burstCount; b++) {
+          const ang = (b / burstCount) * Math.PI * 2;
+          this.spawnSpark(
+            ev.pos[0],
+            ev.pos[1] + 1.0,
+            ev.pos[2],
+            Math.cos(ang) * 9 - p.vel[0] * 0.2,
+            Math.sin(ang) * 9,
+            Math.sin(ang) * 9 - p.vel[2] * 0.2,
+            1.0,
+            0.28,
+            b % 2 === 0 ? 0x38f9ff : 0xffffff,
+            2
           );
         }
       }
     }
 
-    // Continuous wall-scrape sparks & dash streaks
+    // 3. Continuous trails: Punch arcs, Meteor Slam comet, Supersonic Dash, Wall-Run & Sprint sparks
+    const horizSpeed = Math.hypot(p.vel[0], p.vel[2]);
+
+    if (p.punchAnimTimer > 0 && particleScale > 0.35) {
+      const fx = Math.sin(p.yaw);
+      const fz = Math.cos(p.yaw);
+      const rx = fz;
+      const rz = -fx;
+      const sweep = (0.26 - p.punchAnimTimer) / 0.26;
+      const sideSign = p.punchComboStep === 0 ? -1 : p.punchComboStep === 1 ? 1 : 0;
+      const arcAng = (sweep - 0.5) * 1.8 * (sideSign || 1);
+      const ax = fx * Math.cos(arcAng) + rx * Math.sin(arcAng);
+      const az = fz * Math.cos(arcAng) + rz * Math.sin(arcAng);
+      const arcColor =
+        p.punchComboStep === 2 ? 0xff5e3a : p.punchComboStep === 1 ? 0xfacc15 : 0x38f9ff;
+
+      for (let k = 0; k < 2; k++) {
+        this.spawnSpark(
+          heroInterpPos.x + ax * (1.1 + k * 0.35),
+          heroInterpPos.y + 1.25 + (p.punchComboStep === 2 ? sweep * 0.8 : (k - 0.5) * 0.2),
+          heroInterpPos.z + az * (1.1 + k * 0.35),
+          ax * 6,
+          p.punchComboStep === 2 ? 8 : 1.5,
+          az * 6,
+          1.15,
+          0.18,
+          arcColor,
+          0
+        );
+      }
+    }
+
     if (p.onWall && !p.grounded && particleScale > 0.35) {
-      const count = particleScale > 0.7 ? 2 : 1;
+      const count = particleScale > 0.7 ? 3 : 1;
       for (let s = 0; s < count; s++) {
         this.spawnSpark(
           heroInterpPos.x - p.wallNormal[0] * 0.45,
-          heroInterpPos.y + 0.6 + ((sim.state.tick + s) % 3) * 0.35,
+          heroInterpPos.y + 0.5 + ((sim.state.tick + s) % 3) * 0.38,
           heroInterpPos.z - p.wallNormal[2] * 0.45,
-          p.wallNormal[0] * 4 + (Math.random() - 0.5) * 3,
-          2 + Math.random() * 4,
-          p.wallNormal[2] * 4 + (Math.random() - 0.5) * 3,
-          0.65,
-          0.26,
-          (sim.state.tick + s) % 2 === 0 ? 0xfef08a : 0xe2e8f0
+          p.wallNormal[0] * 5 + (Math.random() - 0.5) * 4,
+          2.5 + Math.random() * 4.5,
+          p.wallNormal[2] * 5 + (Math.random() - 0.5) * 4,
+          0.75,
+          0.28,
+          (sim.state.tick + s) % 2 === 0 ? 0xfef08a : 0x38f9ff
         );
       }
-    } else if ((p.dashTimer > 0 || p.isSlamming) && particleScale > 0.35) {
+    } else if (p.isSlamming && particleScale > 0.35) {
+      const count = particleScale > 0.65 ? 3 : 2;
+      for (let s = 0; s < count; s++) {
+        this.spawnSpark(
+          heroInterpPos.x + (Math.random() - 0.5) * 0.75,
+          heroInterpPos.y + 0.7 + Math.random() * 0.9,
+          heroInterpPos.z + (Math.random() - 0.5) * 0.75,
+          (Math.random() - 0.5) * 5,
+          6 + Math.random() * 6,
+          (Math.random() - 0.5) * 5,
+          1.35,
+          0.26,
+          s === 0 ? 0xffffff : s === 1 ? 0xfacc15 : 0xff4500,
+          0
+        );
+      }
+    } else if (p.dashTimer > 0 && particleScale > 0.35) {
+      const count = particleScale > 0.65 ? 3 : 1;
+      for (let s = 0; s < count; s++) {
+        this.spawnSpark(
+          heroInterpPos.x + (Math.random() - 0.5) * 0.65,
+          heroInterpPos.y + 0.7 + Math.random() * 0.8,
+          heroInterpPos.z + (Math.random() - 0.5) * 0.65,
+          -p.vel[0] * 0.18,
+          (Math.random() - 0.3) * 3,
+          -p.vel[2] * 0.18,
+          1.1,
+          0.24,
+          s % 2 === 0 ? 0x38f9ff : 0xfef08a,
+          2
+        );
+      }
+    } else if (!p.grounded && p.vel[1] > 18 && particleScale > 0.45) {
+      // Super-Jump ascending rocket trail
       this.spawnSpark(
-        heroInterpPos.x + (Math.random() - 0.5) * 0.6,
-        heroInterpPos.y + 0.9 + (Math.random() - 0.5) * 0.6,
-        heroInterpPos.z + (Math.random() - 0.5) * 0.6,
-        -p.vel[0] * 0.15,
-        (Math.random() - 0.2) * 3,
-        -p.vel[2] * 0.15,
+        heroInterpPos.x + (Math.random() - 0.5) * 0.4,
+        heroInterpPos.y + 0.15,
+        heroInterpPos.z + (Math.random() - 0.5) * 0.4,
+        (Math.random() - 0.5) * 2.5,
+        -4,
+        (Math.random() - 0.5) * 2.5,
         0.95,
+        0.25,
+        sim.state.tick % 2 === 0 ? 0xfacc15 : 0x38f9ff,
+        4
+      );
+    } else if (p.grounded && horizSpeed > 18 && particleScale > 0.5 && sim.state.tick % 2 === 0) {
+      // High-speed sprint boot sparks
+      this.spawnSpark(
+        heroInterpPos.x + (Math.random() - 0.5) * 0.45,
+        heroInterpPos.y + 0.12,
+        heroInterpPos.z + (Math.random() - 0.5) * 0.45,
+        -p.vel[0] * 0.2 + (Math.random() - 0.5) * 3,
+        2.5 + Math.random() * 2.5,
+        -p.vel[2] * 0.2 + (Math.random() - 0.5) * 3,
+        0.65,
         0.22,
-        p.isSlamming ? 0xff5e3a : 0x38f9ff
+        p.overdriveTimer > 0 ? 0xfacc15 : 0x38f9ff
       );
     }
 
-    // 3. Step & sync Crack Decals InstancedMesh
+    // 4. Step & sync Crack Decals InstancedMesh
     let activeCrackCount = 0;
     const crackLifetime = 12.0;
     TMP_QUAT.identity();
@@ -354,7 +480,7 @@ export class MovementVfx {
       this.crackMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 4. Step & sync Spark Particles InstancedMesh
+    // 5. Step & sync Spark Particles InstancedMesh
     let activeSparkCount = 0;
     TMP_QUAT.identity();
 
@@ -366,7 +492,7 @@ export class MovementVfx {
         continue;
       }
 
-      this.sparkVelY[i] -= 18 * dt;
+      this.sparkVelY[i] -= this.sparkGravity[i] * dt;
       this.sparkPosX[i] += this.sparkVelX[i] * dt;
       this.sparkPosY[i] += this.sparkVelY[i] * dt;
       this.sparkPosZ[i] += this.sparkVelZ[i] * dt;

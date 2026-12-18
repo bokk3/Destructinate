@@ -1,5 +1,10 @@
 import { GRAVITY, MAX_ACTIVE_DEBRIS } from '../shared/constants';
-import { CellKind, DebrisVisualKind, type CellKindValue, type DebrisVisualKindValue } from './CityTypes';
+import {
+  CellKind,
+  DebrisVisualKind,
+  type CellKindValue,
+  type DebrisVisualKindValue,
+} from './CityTypes';
 import type { Mulberry32 } from './prng';
 
 export class DebrisPool {
@@ -107,41 +112,41 @@ export class DebrisPool {
     rng: Mulberry32,
     isCrackedChip = false
   ): void {
+    const crowded = this.activeCount > 680;
+
     if (isCrackedChip) {
-      const count = this.activeCount > 240 ? 1 : 2;
+      const count = crowded ? 3 : rng.nextInt(6, 8);
       const vKind =
         kind === CellKind.Glass || kind === CellKind.Billboard
           ? DebrisVisualKind.GlassShard
           : DebrisVisualKind.SolidChunk;
       for (let i = 0; i < count; i++) {
+        const s = rng.nextRange(0.14, 0.3);
         this.spawn(
           vKind,
-          cx + rng.nextRange(-0.7, 0.7),
-          cy + rng.nextRange(-0.4, 0.6),
-          cz + rng.nextRange(-0.7, 0.7),
-          impulseX * 0.45 + rng.nextRange(-5, 5),
-          Math.max(3, impulseY * 0.4 + rng.nextRange(2, 7)),
-          impulseZ * 0.45 + rng.nextRange(-5, 5),
+          cx + rng.nextRange(-1.1, 1.1),
+          cy + rng.nextRange(-0.8, 0.9),
+          cz + rng.nextRange(-1.1, 1.1),
+          impulseX * 0.55 + rng.nextRange(-7, 7),
+          Math.max(3.5, impulseY * 0.45 + rng.nextRange(2.5, 9)),
+          impulseZ * 0.55 + rng.nextRange(-7, 7),
           rng.nextRange(0, 6.28),
           rng.nextRange(0, 6.28),
           rng.nextRange(0, 6.28),
-          rng.nextRange(-9, 9),
-          rng.nextRange(-9, 9),
-          rng.nextRange(-9, 9),
-          rng.nextRange(0.28, 0.5),
-          rng.nextRange(0.22, 0.45),
-          rng.nextRange(0.28, 0.5),
-          colorHex,
-          rng.nextRange(1.0, 1.5)
+          rng.nextRange(-16, 16),
+          rng.nextRange(-16, 16),
+          rng.nextRange(-16, 16),
+          s,
+          s * rng.nextRange(0.7, 1.3),
+          s,
+          i % 3 === 0 ? 0x94a3b8 : colorHex,
+          rng.nextRange(1.1, 1.8)
         );
       }
       return;
     }
 
-    const crowded = this.activeCount > 220;
-
     if (kind === CellKind.Car) {
-      // Launch intact stylized car body spinning dramatically down the street
       this.spawn(
         DebrisVisualKind.CarBody,
         cx,
@@ -163,91 +168,106 @@ export class DebrisPool {
         3.2
       );
 
-      const sparkCount = crowded ? 1 : 3;
-      for (let i = 0; i < sparkCount; i++) {
+      // Small flying bumper/glass/wheel fragments
+      const partCount = crowded ? 3 : 8;
+      for (let i = 0; i < partCount; i++) {
+        const isGlassPart = i < 3;
+        const s = rng.nextRange(0.18, 0.34);
         this.spawn(
-          DebrisVisualKind.SolidChunk,
-          cx + rng.nextRange(-0.8, 0.8),
-          cy + 0.4,
-          cz + rng.nextRange(-0.8, 0.8),
-          impulseX * 0.8 + rng.nextRange(-8, 8),
-          rng.nextRange(5, 13),
-          impulseZ * 0.8 + rng.nextRange(-8, 8),
+          isGlassPart ? DebrisVisualKind.GlassShard : DebrisVisualKind.SolidChunk,
+          cx + rng.nextRange(-1.0, 1.0),
+          cy + rng.nextRange(0.1, 0.8),
+          cz + rng.nextRange(-1.2, 1.2),
+          impulseX * 0.9 + rng.nextRange(-10, 10),
+          rng.nextRange(5, 15),
+          impulseZ * 0.9 + rng.nextRange(-10, 10),
           rng.nextRange(0, 6.28),
           rng.nextRange(0, 6.28),
           rng.nextRange(0, 6.28),
-          rng.nextRange(-12, 12),
-          rng.nextRange(-12, 12),
-          rng.nextRange(-12, 12),
-          0.45,
-          0.35,
-          0.45,
-          0xfacc15,
-          rng.nextRange(1.4, 2.0)
+          rng.nextRange(-18, 18),
+          rng.nextRange(-18, 18),
+          rng.nextRange(-18, 18),
+          s,
+          s * 0.8,
+          s * 1.2,
+          isGlassPart ? 0x7dd3fc : i % 2 === 0 ? colorHex : 0x1e293b,
+          rng.nextRange(1.4, 2.3)
         );
       }
       return;
     }
 
     if (kind === CellKind.Glass || kind === CellKind.Billboard) {
-      const count = crowded ? 2 : rng.nextInt(4, 6);
+      const count = crowded ? 7 : rng.nextInt(16, 22);
       for (let i = 0; i < count; i++) {
-        const s = rng.nextRange(0.45, 0.85);
+        const s = rng.nextRange(0.15, 0.42);
+        const shardColor =
+          i % 4 === 0 ? 0xffffff : i % 3 === 0 ? 0xbae6fd : colorHex;
         this.spawn(
           DebrisVisualKind.GlassShard,
-          cx + rng.nextRange(-1.0, 1.0),
-          cy + rng.nextRange(-1.0, 1.0),
-          cz + rng.nextRange(-1.0, 1.0),
-          impulseX * rng.nextRange(0.6, 1.15) + rng.nextRange(-8, 8),
-          Math.max(2, impulseY * 0.8 + rng.nextRange(3, 11)),
-          impulseZ * rng.nextRange(0.6, 1.15) + rng.nextRange(-8, 8),
+          cx + rng.nextRange(-1.35, 1.35),
+          cy + rng.nextRange(-1.35, 1.35),
+          cz + rng.nextRange(-1.35, 1.35),
+          impulseX * rng.nextRange(0.55, 1.25) + rng.nextRange(-10, 10),
+          Math.max(2, impulseY * 0.8 + rng.nextRange(2, 12)),
+          impulseZ * rng.nextRange(0.55, 1.25) + rng.nextRange(-10, 10),
           rng.nextRange(0, 6.28),
           rng.nextRange(0, 6.28),
           rng.nextRange(0, 6.28),
-          rng.nextRange(-14, 14),
-          rng.nextRange(-14, 14),
-          rng.nextRange(-14, 14),
+          rng.nextRange(-22, 22),
+          rng.nextRange(-22, 22),
+          rng.nextRange(-22, 22),
+          s * rng.nextRange(0.7, 1.3),
           s,
-          s,
-          s,
-          colorHex,
-          rng.nextRange(1.5, 2.2)
+          s * rng.nextRange(0.6, 1.2),
+          shardColor,
+          rng.nextRange(1.4, 2.4)
         );
       }
       return;
     }
 
-    const chunkCount = crowded ? 2 : rng.nextInt(3, 5);
-    const resolvedColor =
-      kind === CellKind.Tree
-        ? 0x22c55e
-        : kind === CellKind.Hydrant
-          ? 0xef4444
-          : colorHex;
+    // Multi-scale structural shatter: medium chunks + lots of small crisp rubble splinters!
+    const totalChunks = crowded ? 6 : rng.nextInt(13, 17);
+    for (let i = 0; i < totalChunks; i++) {
+      const isMedium = i < 3;
+      const baseS = isMedium ? rng.nextRange(0.34, 0.54) : rng.nextRange(0.13, 0.29);
+      const sx = baseS * rng.nextRange(0.75, 1.35);
+      const sy = baseS * rng.nextRange(0.65, 1.2);
+      const sz = baseS * rng.nextRange(0.75, 1.35);
 
-    for (let i = 0; i < chunkCount; i++) {
-      const sx = rng.nextRange(0.5, 0.95);
-      const sy = rng.nextRange(0.45, 0.9);
-      const sz = rng.nextRange(0.5, 0.95);
+      let chunkColor = colorHex;
+      if (kind === CellKind.Tree) {
+        chunkColor = i < 4 ? 0x7c4a27 : i % 2 === 0 ? 0x16a34a : 0x4ade80;
+      } else if (kind === CellKind.Hydrant) {
+        chunkColor = i % 3 === 0 ? 0xe2e8f0 : 0xef4444;
+      } else if (kind === CellKind.Generator) {
+        chunkColor = i % 3 === 0 ? 0xfacc15 : i % 2 === 0 ? 0xff3b30 : 0x1e293b;
+      } else if (!isMedium && i % 3 === 0) {
+        // Inner concrete aggregate / rebar dark gray accent
+        chunkColor = i % 6 === 0 ? 0x475569 : 0xcbd5e1;
+      }
+
+      const speedBoost = isMedium ? 0.78 : 1.18;
       this.spawn(
         DebrisVisualKind.SolidChunk,
-        cx + rng.nextRange(-0.9, 0.9),
-        cy + rng.nextRange(-0.9, 0.9),
-        cz + rng.nextRange(-0.9, 0.9),
-        impulseX * rng.nextRange(0.5, 1.05) + rng.nextRange(-7, 7),
-        Math.max(2.5, impulseY * 0.75 + rng.nextRange(3, 10)),
-        impulseZ * rng.nextRange(0.5, 1.05) + rng.nextRange(-7, 7),
+        cx + rng.nextRange(-1.3, 1.3),
+        cy + rng.nextRange(-1.25, 1.25),
+        cz + rng.nextRange(-1.3, 1.3),
+        impulseX * rng.nextRange(0.45, 1.1) * speedBoost + rng.nextRange(-9, 9),
+        Math.max(2.5, impulseY * 0.75 + rng.nextRange(3, 13)),
+        impulseZ * rng.nextRange(0.45, 1.1) * speedBoost + rng.nextRange(-9, 9),
         rng.nextRange(0, 6.28),
         rng.nextRange(0, 6.28),
         rng.nextRange(0, 6.28),
-        rng.nextRange(-11, 11),
-        rng.nextRange(-11, 11),
-        rng.nextRange(-11, 11),
+        rng.nextRange(-18, 18),
+        rng.nextRange(-18, 18),
+        rng.nextRange(-18, 18),
         sx,
         sy,
         sz,
-        resolvedColor,
-        rng.nextRange(1.8, 2.8)
+        chunkColor,
+        isMedium ? rng.nextRange(2.0, 3.0) : rng.nextRange(1.3, 2.3)
       );
     }
   }
@@ -280,30 +300,30 @@ export class DebrisPool {
       const floorY =
         vKind === DebrisVisualKind.CarBody
           ? 0.58
-          : Math.max(0.14, this.scaleY[i] * 0.35);
+          : Math.max(0.07, this.scaleY[i] * 0.25);
 
       if (ny < floorY) {
         ny = floorY;
-        if (this.velY[i] < -1.5) {
+        if (this.velY[i] < -1.2) {
           const restitution =
             vKind === DebrisVisualKind.CarBody
               ? 0.42
               : vKind === DebrisVisualKind.SolidChunk
-                ? 0.34
-                : 0.22;
+                ? 0.38
+                : 0.28;
           this.velY[i] = -this.velY[i] * restitution;
-          this.velX[i] *= 0.8;
-          this.velZ[i] *= 0.8;
-          this.angVelX[i] *= 0.78;
-          this.angVelY[i] *= 0.82;
-          this.angVelZ[i] *= 0.78;
+          this.velX[i] *= 0.82;
+          this.velZ[i] *= 0.82;
+          this.angVelX[i] *= 0.8;
+          this.angVelY[i] *= 0.84;
+          this.angVelZ[i] *= 0.8;
         } else {
           this.velY[i] = 0;
           this.velX[i] *= 0.88;
           this.velZ[i] *= 0.88;
-          this.angVelX[i] *= 0.8;
-          this.angVelY[i] *= 0.8;
-          this.angVelZ[i] *= 0.8;
+          this.angVelX[i] *= 0.78;
+          this.angVelY[i] *= 0.78;
+          this.angVelZ[i] *= 0.78;
         }
       }
 

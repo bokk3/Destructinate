@@ -18,8 +18,8 @@ import { HudController } from './ui/HudController';
 
 function installMobileViewportLocks(): void {
   const prevent = (ev: Event) => {
-    const target = ev.target as HTMLElement | null;
-    if (target && target.closest('.allow-touch-scroll')) {
+    const target = ev.target;
+    if (target instanceof Element && target.closest('.allow-touch-scroll')) {
       return;
     }
     ev.preventDefault();
@@ -71,14 +71,26 @@ function main(): void {
   installMobileViewportLocks();
 
   const canvas = getRequiredElement<HTMLCanvasElement>('game-canvas');
+  const appEl = document.getElementById('app');
   const telemetryEl = document.getElementById('telemetry-text');
+
+  canvas.addEventListener('webglcontextlost', (ev) => {
+    ev.preventDefault();
+  });
+
+  const getViewportSize = (): [number, number] => {
+    const w = Math.max(1, Math.round(appEl?.clientWidth || canvas.clientWidth || window.innerWidth || 360));
+    const h = Math.max(1, Math.round(appEl?.clientHeight || canvas.clientHeight || window.innerHeight || 640));
+    return [w, h];
+  };
 
   let currentSeed = DEFAULT_WORLD_SEED;
   let currentRunId = generateSafeId();
   let transport = new LocalLoopbackTransport(currentSeed, 'hero-local');
   let sim = new Simulation(transport.worldSeed, transport.localActorId, 'blitz');
 
-  const perf = new PerformanceScaler(window.devicePixelRatio || 1);
+  const [initW, initH] = getViewportSize();
+  const perf = new PerformanceScaler(window.devicePixelRatio || 1, initW, initH);
   const renderer = new GameRenderer(canvas, perf.currentDpr, sim);
   const sound = new SoundEngine();
   const api = new ApiClient();
@@ -160,9 +172,21 @@ function main(): void {
 
   void hud.refreshCareerProfile();
 
-  window.addEventListener('resize', () => {
-    renderer.resize(window.innerWidth, window.innerHeight);
-  });
+  const syncViewport = (): void => {
+    const [w, h] = getViewportSize();
+    if (perf.onViewportResize(w, h)) {
+      renderer.setDpr(perf.currentDpr, w, h);
+    } else {
+      renderer.resize(w, h);
+    }
+  };
+
+  window.addEventListener('resize', syncViewport);
+  window.visualViewport?.addEventListener('resize', syncViewport);
+  if (typeof ResizeObserver !== 'undefined' && appEl) {
+    const ro = new ResizeObserver(() => syncViewport());
+    ro.observe(appEl);
+  }
 
   let lastTimeMs = performance.now();
   let frameCounter = 0;
@@ -173,7 +197,8 @@ function main(): void {
     lastTimeMs = nowMs;
 
     if (perf.recordFrame(frameMs)) {
-      renderer.setDpr(perf.currentDpr);
+      const [w, h] = getViewportSize();
+      renderer.setDpr(perf.currentDpr, w, h);
     }
 
     input.updateCameraAutoAlign(rawDtSec, sim.state.player);

@@ -6,7 +6,7 @@ import { CityRenderer } from './CityRenderer';
 import { DestructionVfx } from './DestructionVfx';
 import { HeroModel } from './HeroModel';
 import { MovementVfx } from './MovementVfx';
-import { TMP_VEC3_A, TMP_VEC3_B, TMP_VEC3_C } from './scratch';
+import { createCityTextureSet, type CityTextureSet } from './ProceduralTextures';
 
 export interface ProjectedScreenPos {
   x: number;
@@ -17,46 +17,70 @@ export interface ProjectedScreenPos {
 const BASE_FOV = 62;
 
 const SKY_VERTEX_SHADER = /* glsl */ `
+  precision highp float;
   varying vec3 vWorldDir;
   void main() {
     vec4 worldPos = modelMatrix * vec4(position, 1.0);
-    vWorldDir = normalize(position);
+    vWorldDir = position;
     gl_Position = projectionMatrix * viewMatrix * worldPos;
   }
 `;
 
 const SKY_FRAGMENT_SHADER = /* glsl */ `
+  precision highp float;
   varying vec3 vWorldDir;
+
   void main() {
     vec3 dir = normalize(vWorldDir);
-    float h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 horizon = vec3(1.0, 0.62, 0.42);   // warm sunset coral-gold
-    vec3 midSky  = vec3(0.16, 0.78, 0.96);  // vibrant cyan
-    vec3 zenith  = vec3(0.08, 0.34, 0.88);  // electric cobalt blue
-    vec3 col = mix(horizon, midSky, smoothstep(0.46, 0.64, h));
-    col = mix(col, zenith, smoothstep(0.62, 0.96, h));
+    float up = clamp(dir.y, -1.0, 1.0);
+    float h = clamp(up * 0.5 + 0.5, 0.0, 1.0);
 
-    // Glowing sun disc & golden atmospheric halo
-    vec3 sunDir = normalize(vec3(0.52, 0.42, -0.74));
+    // Golden-hour superhero sky gradient
+    vec3 horizon  = vec3(1.00, 0.58, 0.36);
+    vec3 lowerSky = vec3(0.98, 0.78, 0.52);
+    vec3 midSky   = vec3(0.14, 0.74, 0.96);
+    vec3 zenith   = vec3(0.06, 0.26, 0.78);
+
+    vec3 col = mix(horizon, lowerSky, smoothstep(0.47, 0.53, h));
+    col = mix(col, midSky, smoothstep(0.51, 0.66, h));
+    col = mix(col, zenith, smoothstep(0.64, 0.96, h));
+
+    // Sun disc & warm Mie halo using NaN-free polynomial powers (no pow(0.0, x))
+    vec3 sunDir = normalize(vec3(0.50, 0.44, -0.74));
     float sunDot = max(0.0, dot(dir, sunDir));
-    col += vec3(1.0, 0.78, 0.45) * pow(sunDot, 12.0) * 0.38;
-    col += vec3(1.0, 0.95, 0.82) * smoothstep(0.9965, 0.9992, sunDot) * 0.95;
+    float s2 = sunDot * sunDot;
+    float s4 = s2 * s2;
+    float s8 = s4 * s4;
+    float s16 = s8 * s8;
+    col += vec3(1.0, 0.68, 0.34) * s4 * 0.26;
+    col += vec3(1.0, 0.85, 0.52) * s16 * 0.42;
+    col += vec3(1.0, 0.97, 0.86) * smoothstep(0.9962, 0.9990, sunDot) * 0.95;
 
-    // Soft stylized high-altitude clouds
-    float az = atan(dir.z, dir.x);
-    float cloudBand = smoothstep(0.06, 0.24, dir.y) * (1.0 - smoothstep(0.24, 0.45, dir.y));
-    float cloudWave = sin(az * 6.0) * 0.5 + sin(az * 13.0 + 1.4) * 0.35 + sin(az * 23.0) * 0.15;
-    col = mix(col, vec3(1.0, 0.92, 0.86), clamp(cloudWave * cloudBand * 0.28, 0.0, 0.35));
+    // NaN-free horizontal direction vector (safe at zenith/nadir poles, zero atan/43758 overflow)
+    float horizLen = max(0.001, length(dir.xz));
+    vec2 hDir = dir.xz / horizLen;
 
-    // Distant megacity skyline silhouette around the horizon
-    float seg = floor((az + 3.14159265) * 14.0);
-    float bHeight = fract(sin(seg * 127.1 + 31.7) * 43758.5453) * 0.075 + 0.012;
-    if (dir.y > -0.02 && dir.y < bHeight) {
-      float silhouetteMix = 1.0 - smoothstep(bHeight - 0.008, bHeight, dir.y);
-      col = mix(col, vec3(0.26, 0.32, 0.54), silhouetteMix * 0.68);
+    // Stylized sunlit high-altitude clouds
+    float cloudBand = smoothstep(0.05, 0.22, up) * (1.0 - smoothstep(0.24, 0.48, up));
+    float c1 = sin(hDir.x * 5.0 + hDir.y * 3.0);
+    float c2 = cos(hDir.y * 9.0 - hDir.x * 7.0 + up * 8.0);
+    float c3 = sin((hDir.x - hDir.y) * 13.0);
+    float cloudMask = smoothstep(0.14, 0.78, c1 * 0.45 + c2 * 0.35 + c3 * 0.2);
+    vec3 cloudCol = mix(vec3(1.0, 0.90, 0.82), vec3(1.0, 0.98, 0.94), smoothstep(0.1, 0.35, up));
+    col = mix(col, cloudCol, cloudMask * cloudBand * 0.36);
+
+    // Distant megacity skyline silhouette with warm sunlit rim
+    float t1 = step(0.15, sin(hDir.x * 19.0 + hDir.y * 17.0));
+    float t2 = step(-0.10, cos(hDir.y * 31.0 - hDir.x * 23.0));
+    float t3 = step(0.25, sin(hDir.x * 43.0 + hDir.y * 37.0));
+    float towerH = 0.014 + t1 * 0.024 + t2 * 0.022 + t1 * t3 * 0.028;
+    if (up > -0.04 && up < towerH) {
+      float edge = 1.0 - smoothstep(towerH - 0.005, towerH, up);
+      vec3 silCol = mix(vec3(0.18, 0.24, 0.44), vec3(0.48, 0.36, 0.52), sunDot * 0.65);
+      col = mix(col, silCol, edge * 0.72);
     }
 
-    gl_FragColor = vec4(col, 1.0);
+    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
   }
 `;
 
@@ -67,8 +91,8 @@ function createBlobShadowTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d');
   if (ctx) {
     const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
-    grad.addColorStop(0, 'rgba(10, 16, 36, 0.58)');
-    grad.addColorStop(0.6, 'rgba(10, 16, 36, 0.24)');
+    grad.addColorStop(0, 'rgba(10, 16, 36, 0.62)');
+    grad.addColorStop(0.58, 'rgba(10, 16, 36, 0.26)');
     grad.addColorStop(1, 'rgba(10, 16, 36, 0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 64, 64);
@@ -78,75 +102,122 @@ function createBlobShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function getSafeCanvasDimensions(canvas: HTMLCanvasElement): [number, number] {
+  const w = Math.max(1, Math.round(canvas.clientWidth || window.innerWidth || 360));
+  const h = Math.max(1, Math.round(canvas.clientHeight || window.innerHeight || 640));
+  return [w, h];
+}
+
+function createSafeWebGLRenderer(canvas: HTMLCanvasElement): THREE.WebGLRenderer {
+  const isTouchDevice =
+    (typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches) ||
+    (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
+
+  try {
+    return new THREE.WebGLRenderer({
+      canvas,
+      antialias: !isTouchDevice,
+      alpha: false,
+      stencil: false,
+      depth: true,
+    });
+  } catch {
+    return new THREE.WebGLRenderer({
+      canvas,
+      antialias: false,
+      alpha: false,
+      stencil: false,
+      depth: true,
+    });
+  }
+}
+
 export class GameRenderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
 
+  private readonly textures: CityTextureSet;
   private cityRenderer: CityRenderer;
   private readonly movementVfx: MovementVfx;
   private readonly destructionVfx: DestructionVfx;
   private readonly heroModel: HeroModel;
   private readonly blobShadow: THREE.Mesh;
+  private readonly blobShadowTex: THREE.CanvasTexture;
   private readonly skyDome: THREE.Mesh;
+  private readonly ground: THREE.Mesh;
+
+  // Dedicated private Vector3 instances (never aliased by shared render scratchpads!)
+  private readonly heroInterpPos = new THREE.Vector3();
+  private readonly camDesiredPos = new THREE.Vector3();
   private readonly cameraTarget = new THREE.Vector3();
+  private readonly projectScratch = new THREE.Vector3();
 
   private trauma = 0;
   private shakeClock = 0;
   private currentFov = BASE_FOV;
 
   constructor(canvas: HTMLCanvasElement, initialDpr: number, sim: Simulation) {
-    this.renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      powerPreference: 'high-performance',
-      stencil: false,
-    });
+    const [initW, initH] = getSafeCanvasDimensions(canvas);
+
+    this.renderer = createSafeWebGLRenderer(canvas);
     this.renderer.setPixelRatio(initialDpr);
-    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.renderer.setSize(initW, initH, false);
+    this.renderer.setClearColor(0x1b6ca8, 1);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.06;
     this.renderer.shadowMap.enabled = false;
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0x6bd4f5, 0.0021);
+    this.scene.fog = new THREE.FogExp2(0x7ac7f0, 0.0017);
 
-    this.camera = new THREE.PerspectiveCamera(
-      BASE_FOV,
-      window.innerWidth / Math.max(1, window.innerHeight),
-      0.2,
-      650
-    );
-    this.camera.position.set(0, 11, 18);
+    this.camera = new THREE.PerspectiveCamera(BASE_FOV, initW / initH, 0.2, 750);
+    this.camera.position.set(0, 8.5, 14.5);
 
-    const hemi = new THREE.HemisphereLight(0xa5ecff, 0x3b3556, 1.2);
+    // 3-Light Golden-Hour + Cool-Cyan Rim Superhero Lighting Rig
+    const hemi = new THREE.HemisphereLight(0xaeeeff, 0x2b2242, 1.15);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xfff1d6, 1.85);
-    sun.position.set(55, 95, 40);
+    const sun = new THREE.DirectionalLight(0xfff0d4, 2.08);
+    sun.position.set(52, 92, -74);
     this.scene.add(sun);
 
+    const cyanRim = new THREE.DirectionalLight(0x38bdf8, 0.78);
+    cyanRim.position.set(-55, 48, 68);
+    this.scene.add(cyanRim);
+
     this.skyDome = new THREE.Mesh(
-      new THREE.SphereGeometry(460, 28, 18),
+      new THREE.SphereGeometry(480, 32, 20),
       new THREE.ShaderMaterial({
         vertexShader: SKY_VERTEX_SHADER,
         fragmentShader: SKY_FRAGMENT_SHADER,
         side: THREE.BackSide,
         depthWrite: false,
+        toneMapped: false,
       })
     );
+    this.skyDome.frustumCulled = false;
     this.scene.add(this.skyDome);
 
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(360, 360),
-      new THREE.MeshLambertMaterial({ color: 0x1e293b })
-    );
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = 0;
-    this.scene.add(ground);
+    this.textures = createCityTextureSet();
 
-    this.cityRenderer = new CityRenderer(sim.city);
+    this.ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(380, 380),
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: this.textures.asphaltMap,
+        roughness: 0.86,
+        metalness: 0.06,
+      })
+    );
+    this.ground.rotation.x = -Math.PI / 2;
+    this.ground.position.y = 0;
+    this.scene.add(this.ground);
+
+    this.cityRenderer = new CityRenderer(sim.city, this.textures);
     this.scene.add(this.cityRenderer.group);
 
     this.movementVfx = new MovementVfx();
@@ -156,11 +227,11 @@ export class GameRenderer {
     this.heroModel = new HeroModel();
     this.scene.add(this.heroModel.root);
 
-    const shadowTex = createBlobShadowTexture();
+    this.blobShadowTex = createBlobShadowTexture();
     this.blobShadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.1, 2.1),
+      new THREE.PlaneGeometry(2.2, 2.2),
       new THREE.MeshBasicMaterial({
-        map: shadowTex,
+        map: this.blobShadowTex,
         transparent: true,
         depthWrite: false,
       })
@@ -220,16 +291,22 @@ export class GameRenderer {
     }
   }
 
-  setDpr(dpr: number): void {
+  setDpr(dpr: number, width?: number, height?: number): void {
+    const [fallbackW, fallbackH] = getSafeCanvasDimensions(this.renderer.domElement);
+    const w = Math.max(1, Math.round(width ?? fallbackW));
+    const h = Math.max(1, Math.round(height ?? fallbackH));
     this.renderer.setPixelRatio(dpr);
-    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h, false);
   }
 
   resize(width: number, height: number): void {
-    const safeH = Math.max(1, height);
-    this.camera.aspect = width / safeH;
+    const safeW = Math.max(1, Math.round(width));
+    const safeH = Math.max(1, Math.round(height));
+    this.camera.aspect = safeW / safeH;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(width, safeH, false);
+    this.renderer.setSize(safeW, safeH, false);
   }
 
   projectWorldToScreen(
@@ -240,13 +317,13 @@ export class GameRenderer {
     viewportH: number,
     out: ProjectedScreenPos
   ): void {
-    TMP_VEC3_C.set(wx, wy, wz).project(this.camera);
-    if (TMP_VEC3_C.z > 1 || TMP_VEC3_C.z < -1) {
+    this.projectScratch.set(wx, wy, wz).project(this.camera);
+    if (this.projectScratch.z > 1 || this.projectScratch.z < -1) {
       out.visible = false;
       return;
     }
-    out.x = (TMP_VEC3_C.x * 0.5 + 0.5) * viewportW;
-    out.y = (-TMP_VEC3_C.y * 0.5 + 0.5) * viewportH;
+    out.x = (this.projectScratch.x * 0.5 + 0.5) * viewportW;
+    out.y = (-this.projectScratch.y * 0.5 + 0.5) * viewportH;
     out.visible =
       out.x >= -60 &&
       out.x <= viewportW + 60 &&
@@ -269,25 +346,29 @@ export class GameRenderer {
 
     const p = sim.state.player;
 
-    TMP_VEC3_A.set(
+    this.heroInterpPos.set(
       p.prevPos[0] + (p.pos[0] - p.prevPos[0]) * alpha,
       p.prevPos[1] + (p.pos[1] - p.prevPos[1]) * alpha,
       p.prevPos[2] + (p.pos[2] - p.prevPos[2]) * alpha
     );
 
-    this.heroModel.root.position.copy(TMP_VEC3_A);
+    this.heroModel.root.position.copy(this.heroInterpPos);
     this.heroModel.root.rotation.y = p.yaw;
 
     const horizSpeed = Math.hypot(p.vel[0], p.vel[2]);
     this.heroModel.update(p, horizSpeed, frameDt);
 
-    const surfaceY = sim.getGroundHeightAt(TMP_VEC3_A.x, TMP_VEC3_A.z, TMP_VEC3_A.y);
-    const heightAboveSurface = Math.max(0, TMP_VEC3_A.y - surfaceY);
+    const surfaceY = sim.getGroundHeightAt(
+      this.heroInterpPos.x,
+      this.heroInterpPos.z,
+      this.heroInterpPos.y
+    );
+    const heightAboveSurface = Math.max(0, this.heroInterpPos.y - surfaceY);
     const heightScale = Math.max(0.4, 1.0 - heightAboveSurface * 0.035);
-    this.blobShadow.position.set(TMP_VEC3_A.x, surfaceY + 0.03, TMP_VEC3_A.z);
+    this.blobShadow.position.set(this.heroInterpPos.x, surfaceY + 0.03, this.heroInterpPos.z);
     this.blobShadow.scale.set(heightScale, heightScale, 1);
 
-    this.movementVfx.update(sim, actionEvents, TMP_VEC3_A, surfaceY, frameDt, particleScale);
+    this.movementVfx.update(sim, actionEvents, this.heroInterpPos, surfaceY, frameDt, particleScale);
     this.destructionVfx.update(sim, destructionEvents, actionEvents, frameDt, particleScale);
 
     // Dynamic FOV kick during Dashes, Super Jumps, Slams & Overdrive
@@ -304,16 +385,16 @@ export class GameRenderer {
       this.camera.updateProjectionMatrix();
     }
 
-    const camDistance = 14.2 + Math.min(3.5, horizSpeed * 0.09);
+    const camDistance = 13.8 + Math.min(3.6, horizSpeed * 0.09);
     const cosPitch = Math.cos(cameraPitch);
     const sinPitch = Math.sin(cameraPitch);
-    const camX = TMP_VEC3_A.x + Math.sin(cameraYaw) * cosPitch * camDistance;
-    const camZ = TMP_VEC3_A.z + Math.cos(cameraYaw) * cosPitch * camDistance;
-    const rawCamY = TMP_VEC3_A.y + 2.2 + sinPitch * camDistance;
+    const camX = this.heroInterpPos.x + Math.sin(cameraYaw) * cosPitch * camDistance;
+    const camZ = this.heroInterpPos.z + Math.cos(cameraYaw) * cosPitch * camDistance;
+    const rawCamY = this.heroInterpPos.y + 2.15 + sinPitch * camDistance;
     const camFloorY = sim.getGroundHeightAt(camX, camZ, rawCamY) + 1.1;
 
-    TMP_VEC3_B.set(camX, Math.max(rawCamY, camFloorY), camZ);
-    this.camera.position.lerp(TMP_VEC3_B, 0.24);
+    this.camDesiredPos.set(camX, Math.max(rawCamY, camFloorY), camZ);
+    this.camera.position.lerp(this.camDesiredPos, 0.25);
 
     this.shakeClock += frameDt;
     if (this.trauma > 0.001) {
@@ -329,9 +410,9 @@ export class GameRenderer {
     this.camera.position.z += shakeZ * 0.6;
 
     this.cameraTarget.set(
-      TMP_VEC3_A.x + shakeX * 0.45,
-      TMP_VEC3_A.y + 1.85 + shakeY * 0.45,
-      TMP_VEC3_A.z + shakeZ * 0.45
+      this.heroInterpPos.x + shakeX * 0.45,
+      this.heroInterpPos.y + 1.75 + shakeY * 0.45,
+      this.heroInterpPos.z + shakeZ * 0.45
     );
     this.camera.lookAt(this.cameraTarget);
 
@@ -347,8 +428,9 @@ export class GameRenderer {
   resetCity(sim: Simulation): void {
     this.scene.remove(this.cityRenderer.group);
     this.cityRenderer.dispose();
-    this.cityRenderer = new CityRenderer(sim.city);
+    this.cityRenderer = new CityRenderer(sim.city, this.textures);
     this.scene.add(this.cityRenderer.group);
+    this.camera.position.set(0, 8.5, 14.5);
     this.trauma = 0;
     this.currentFov = BASE_FOV;
     this.camera.fov = BASE_FOV;
@@ -360,6 +442,14 @@ export class GameRenderer {
     this.destructionVfx.dispose();
     this.movementVfx.dispose();
     this.cityRenderer.dispose();
+    this.textures.dispose();
+    this.blobShadowTex.dispose();
+    this.blobShadow.geometry.dispose();
+    (this.blobShadow.material as THREE.Material).dispose();
+    this.skyDome.geometry.dispose();
+    (this.skyDome.material as THREE.Material).dispose();
+    this.ground.geometry.dispose();
+    (this.ground.material as THREE.Material).dispose();
     this.renderer.dispose();
   }
 }

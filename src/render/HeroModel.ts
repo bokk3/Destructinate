@@ -1,22 +1,103 @@
 import * as THREE from 'three';
 import type { PlayerSimState } from '../sim/types';
+import { TMP_COLOR, TMP_MAT4, TMP_QUAT, TMP_VEC3_B, TMP_VEC3_C } from './scratch';
 
-function makeHeroBox(
-  w: number,
-  h: number,
-  d: number,
-  tx: number,
-  ty: number,
-  tz: number,
-  hex: number,
-  mat: THREE.Material
-): THREE.Mesh {
-  const geom = new THREE.BoxGeometry(w, h, d);
-  geom.translate(tx, ty, tz);
-  const mesh = new THREE.Mesh(geom, mat);
-  mesh.name = hex.toString(16);
-  return mesh;
+interface ColoredHeroPart {
+  geom: THREE.BufferGeometry;
+  r: number;
+  g: number;
+  b: number;
 }
+
+function heroPart(
+  geom: THREE.BufferGeometry,
+  hex: number,
+  tx = 0,
+  ty = 0,
+  tz = 0,
+  rx = 0,
+  ry = 0,
+  rz = 0,
+  sx = 1,
+  sy = 1,
+  sz = 1
+): ColoredHeroPart {
+  if (sx !== 1 || sy !== 1 || sz !== 1) {
+    geom.scale(sx, sy, sz);
+  }
+  if (rx !== 0 || ry !== 0 || rz !== 0) {
+    geom.rotateX(rx);
+    geom.rotateY(ry);
+    geom.rotateZ(rz);
+  }
+  if (tx !== 0 || ty !== 0 || tz !== 0) {
+    geom.translate(tx, ty, tz);
+  }
+  const c = new THREE.Color(hex);
+  return { geom, r: c.r, g: c.g, b: c.b };
+}
+
+function mergeHeroParts(parts: ColoredHeroPart[]): THREE.BufferGeometry {
+  const nonIndexed: THREE.BufferGeometry[] = [];
+  let totalVerts = 0;
+
+  for (let i = 0; i < parts.length; i++) {
+    const raw = parts[i].geom;
+    const g = raw.index ? raw.toNonIndexed() : raw;
+    if (g !== raw) raw.dispose();
+    if (!g.getAttribute('normal')) {
+      g.computeVertexNormals();
+    }
+    totalVerts += g.getAttribute('position').count;
+    nonIndexed.push(g);
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+
+  let offset = 0;
+  for (let i = 0; i < nonIndexed.length; i++) {
+    const g = nonIndexed[i];
+    const pos = g.getAttribute('position') as THREE.BufferAttribute;
+    const norm = g.getAttribute('normal') as THREE.BufferAttribute;
+    const count = pos.count;
+    const { r, g: cg, b } = parts[i];
+
+    for (let v = 0; v < count; v++) {
+      const idx = (offset + v) * 3;
+      positions[idx] = pos.getX(v);
+      positions[idx + 1] = pos.getY(v);
+      positions[idx + 2] = pos.getZ(v);
+
+      normals[idx] = norm.getX(v);
+      normals[idx + 1] = norm.getY(v);
+      normals[idx + 2] = norm.getZ(v);
+
+      colors[idx] = r;
+      colors[idx + 1] = cg;
+      colors[idx + 2] = b;
+    }
+
+    offset += count;
+    g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+const CAPE_SEG_X = 6;
+const CAPE_SEG_Y = 10;
+const CAPE_LENGTH = 1.52;
+
+const SUIT_HEX = 0xff3b30;
+const DARK_HEX = 0x172133;
+const GOLD_HEX = 0xffc82c;
 
 export class HeroModel {
   readonly root = new THREE.Group();
@@ -28,243 +109,500 @@ export class HeroModel {
   private readonly leftLegPivot = new THREE.Group();
   private readonly rightLegPivot = new THREE.Group();
   private readonly capePivot = new THREE.Group();
+
+  // Anchor markers for zero-allocation world/local glow positioning
+  private readonly leftFistAnchor = new THREE.Object3D();
+  private readonly rightFistAnchor = new THREE.Object3D();
+  private readonly leftBootAnchor = new THREE.Object3D();
+  private readonly rightBootAnchor = new THREE.Object3D();
+
+  // Continuous wave-deformed cloth cape
+  private readonly capeGeom: THREE.BufferGeometry;
+  private readonly capeBaseX: Float32Array;
+  private readonly capeBaseY: Float32Array;
+
+  // Emissive visor + chest core (1 draw call) & pooled limb plasma glows (1 draw call)
+  private readonly coreGlowMat: THREE.MeshBasicMaterial;
+  private readonly limbGlowMesh: THREE.InstancedMesh;
+  private readonly limbGlowMat: THREE.MeshBasicMaterial;
+
+  // Overdrive shell (1 draw call only when active)
   private readonly auraMesh: THREE.Mesh;
   private readonly auraMat: THREE.MeshBasicMaterial;
 
   private stridePhase = 0;
   private auraClock = 0;
+  private prevYaw = 0;
+  private capeTurnSway = 0;
 
   private readonly disposableGeoms: THREE.BufferGeometry[] = [];
   private readonly disposableMats: THREE.Material[] = [];
 
   constructor() {
     this.root.add(this.visual);
-    this.visual.add(
-      this.torsoGroup,
-      this.leftLegPivot,
-      this.rightLegPivot
-    );
+    this.visual.add(this.torsoGroup, this.leftLegPivot, this.rightLegPivot);
 
-    const suitMat = new THREE.MeshStandardMaterial({
-      color: 0xff4b3e,
-      roughness: 0.34,
-      metalness: 0.12,
-    });
-    const darkTrimMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      roughness: 0.45,
-      metalness: 0.2,
-    });
-    const goldMat = new THREE.MeshStandardMaterial({
-      color: 0xfacc15,
+    // Single shared vertex-colored PBR material for all sculpted armor & limbs
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
       roughness: 0.28,
-      metalness: 0.35,
+      metalness: 0.24,
     });
     const capeMat = new THREE.MeshStandardMaterial({
-      color: 0xffc837,
-      roughness: 0.42,
+      color: 0xffb703,
+      emissive: 0x451a03,
+      emissiveIntensity: 0.22,
+      roughness: 0.36,
+      metalness: 0.08,
       side: THREE.DoubleSide,
     });
-    const glowMat = new THREE.MeshBasicMaterial({
+    this.coreGlowMat = new THREE.MeshBasicMaterial({
       color: 0x38f9ff,
     });
+    this.limbGlowMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
 
-    this.disposableMats.push(suitMat, darkTrimMat, goldMat, capeMat, glowMat);
+    this.disposableMats.push(bodyMat, capeMat, this.coreGlowMat, this.limbGlowMat);
 
-    // Torso & Head
-    this.torsoGroup.position.set(0, 0.92, 0);
-    const pelvis = makeHeroBox(0.58, 0.2, 0.36, 0, 0.08, 0, 0x1e293b, darkTrimMat);
-    const belt = makeHeroBox(0.62, 0.09, 0.39, 0, 0.18, 0, 0xfacc15, goldMat);
-    const chest = makeHeroBox(0.74, 0.56, 0.44, 0, 0.48, 0, 0xff4b3e, suitMat);
-    const chestCore = makeHeroBox(0.24, 0.24, 0.08, 0, 0.52, 0.22, 0x38f9ff, glowMat);
+    // =========================================================================
+    // 1. MERGED TORSO + SCULPTED HELMET (1 Mesh + 1 Glowing Visor/Core Mesh)
+    // =========================================================================
+    this.torsoGroup.position.set(0, 0.94, 0);
 
-    const head = makeHeroBox(0.42, 0.42, 0.42, 0, 1.0, 0.02, 0xff4b3e, suitMat);
-    const visor = makeHeroBox(0.44, 0.14, 0.24, 0, 1.02, 0.14, 0x38f9ff, glowMat);
-    const crestL = makeHeroBox(0.08, 0.18, 0.18, -0.22, 1.15, -0.02, 0xfacc15, goldMat);
-    const crestR = makeHeroBox(0.08, 0.18, 0.18, 0.22, 1.15, -0.02, 0xfacc15, goldMat);
+    const torsoGeom = mergeHeroParts([
+      // Pelvis & Metallic Gold Belt + Diamond Buckle
+      heroPart(new THREE.CylinderGeometry(0.3, 0.22, 0.24, 14), DARK_HEX, 0, 0.06, 0, 0, 0, 0, 1.05, 1, 0.74),
+      heroPart(new THREE.CylinderGeometry(0.315, 0.31, 0.09, 16), GOLD_HEX, 0, 0.19, 0, 0, 0, 0, 1.06, 1, 0.76),
+      heroPart(new THREE.OctahedronGeometry(0.085, 0), GOLD_HEX, 0, 0.19, 0.24, 0, 0, 0, 1.1, 0.85, 0.45),
+      // Tapered Abs & Heroic V-Tapered Chest + Neck Collar
+      heroPart(new THREE.CylinderGeometry(0.35, 0.3, 0.26, 14), DARK_HEX, 0, 0.32, 0, 0, 0, 0, 1.04, 1, 0.74),
+      heroPart(new THREE.CylinderGeometry(0.45, 0.34, 0.42, 16), SUIT_HEX, 0, 0.58, 0.01, 0, 0, 0, 1.1, 1, 0.76),
+      heroPart(new THREE.CylinderGeometry(0.16, 0.23, 0.14, 14), DARK_HEX, 0, 0.82, 0),
+      // Sculpted Shoulder Pauldrons, Golden Cape Clasps & Arc-Core Bezel
+      heroPart(new THREE.SphereGeometry(0.185, 14, 10), SUIT_HEX, -0.46, 0.72, 0, 0, 0, 0.22, 1.12, 0.82, 0.95),
+      heroPart(new THREE.SphereGeometry(0.185, 14, 10), SUIT_HEX, 0.46, 0.72, 0, 0, 0, -0.22, 1.12, 0.82, 0.95),
+      heroPart(new THREE.OctahedronGeometry(0.075, 0), GOLD_HEX, -0.24, 0.75, 0.18, 0, 0, 0, 1, 1, 0.5),
+      heroPart(new THREE.OctahedronGeometry(0.075, 0), GOLD_HEX, 0.24, 0.75, 0.18, 0, 0, 0, 1, 1, 0.5),
+      heroPart(new THREE.TorusGeometry(0.135, 0.028, 8, 16), GOLD_HEX, 0, 0.58, 0.27),
+      // Sleek Curved Helmet, Chin Guard, Dorsal Crest & Swept Gold Wing-Fins
+      heroPart(new THREE.SphereGeometry(0.23, 18, 14), SUIT_HEX, 0, 1.03, 0.02, 0, 0, 0, 0.96, 1.08, 1.04),
+      heroPart(new THREE.CylinderGeometry(0.19, 0.14, 0.16, 14), DARK_HEX, 0, 0.93, 0.04, 0, 0, 0, 0.94, 1, 1.02),
+      heroPart(new THREE.BoxGeometry(0.05, 0.14, 0.34), GOLD_HEX, 0, 1.23, -0.01, -0.18, 0, 0),
+      heroPart(new THREE.ConeGeometry(0.065, 0.28, 4), GOLD_HEX, -0.23, 1.12, -0.04, -1.05, 0, 0.28, 0.55, 1, 1),
+      heroPart(new THREE.ConeGeometry(0.065, 0.28, 4), GOLD_HEX, 0.23, 1.12, -0.04, -1.05, 0, -0.28, 0.55, 1, 1),
+    ]);
+    const torsoMesh = new THREE.Mesh(torsoGeom, bodyMat);
 
-    this.torsoGroup.add(pelvis, belt, chest, chestCore, head, visor, crestL, crestR);
+    // Merged Glowing Diamond Chest Core + Wraparound Curved Helmet Visor (1 Mesh)
+    const coreVisorGeom = mergeHeroParts([
+      heroPart(new THREE.OctahedronGeometry(0.125, 0), 0xffffff, 0, 0.58, 0.28, 0, 0, 0, 1, 1.15, 0.45),
+      heroPart(
+        new THREE.CylinderGeometry(0.233, 0.226, 0.1, 16, 1, false, -1.05, 2.1),
+        0xffffff,
+        0,
+        1.05,
+        0.04,
+        0.08,
+        0,
+        0
+      ),
+    ]);
+    const coreVisorMesh = new THREE.Mesh(coreVisorGeom, this.coreGlowMat);
 
-    // Left & Right Arms (attached to torso shoulders)
-    this.leftArmPivot.position.set(-0.48, 0.68, 0);
-    this.rightArmPivot.position.set(0.48, 0.68, 0);
+    this.torsoGroup.add(torsoMesh, coreVisorMesh);
+    this.disposableGeoms.push(torsoGeom, coreVisorGeom);
 
-    const armLU = makeHeroBox(0.2, 0.34, 0.2, 0, -0.15, 0, 0xff4b3e, suitMat);
-    const gauntL = makeHeroBox(0.25, 0.34, 0.25, 0, -0.46, 0.03, 0xfacc15, goldMat);
-    this.leftArmPivot.add(armLU, gauntL);
+    // =========================================================================
+    // 2. SCULPTED ARMS WITH ATHLETIC ELBOW BEND & GOLDEN GAUNTLETS (2 Meshes)
+    // =========================================================================
+    this.leftArmPivot.position.set(-0.49, 0.69, 0);
+    this.rightArmPivot.position.set(0.49, 0.69, 0);
 
-    const armRU = makeHeroBox(0.2, 0.34, 0.2, 0, -0.15, 0, 0xff4b3e, suitMat);
-    const gauntR = makeHeroBox(0.25, 0.34, 0.25, 0, -0.46, 0.03, 0xfacc15, goldMat);
-    this.rightArmPivot.add(armRU, gauntR);
+    const buildArmGeom = (sideSign: number): THREE.BufferGeometry =>
+      mergeHeroParts([
+        heroPart(new THREE.CapsuleGeometry(0.105, 0.2, 6, 12), SUIT_HEX, 0, -0.15, 0),
+        heroPart(new THREE.CylinderGeometry(0.105, 0.128, 0.28, 12), GOLD_HEX, 0, -0.42, 0.05, -0.28, 0, 0),
+        heroPart(
+          new THREE.ConeGeometry(0.045, 0.22, 4),
+          GOLD_HEX,
+          sideSign * 0.115,
+          -0.4,
+          0.02,
+          0.05,
+          0,
+          -sideSign * 0.18
+        ),
+        heroPart(new THREE.SphereGeometry(0.128, 12, 10), DARK_HEX, 0, -0.58, 0.1),
+      ]);
 
+    const leftArmGeom = buildArmGeom(-1);
+    const rightArmGeom = buildArmGeom(1);
+    this.leftArmPivot.add(new THREE.Mesh(leftArmGeom, bodyMat));
+    this.rightArmPivot.add(new THREE.Mesh(rightArmGeom, bodyMat));
+    this.disposableGeoms.push(leftArmGeom, rightArmGeom);
+
+    this.leftFistAnchor.position.set(0, -0.58, 0.1);
+    this.rightFistAnchor.position.set(0, -0.58, 0.1);
+    this.leftArmPivot.add(this.leftFistAnchor);
+    this.rightArmPivot.add(this.rightFistAnchor);
     this.torsoGroup.add(this.leftArmPivot, this.rightArmPivot);
 
-    // Flowing Cape (attached to upper back)
-    this.capePivot.position.set(0, 0.72, -0.24);
-    const capeUpper = makeHeroBox(0.68, 0.62, 0.06, 0, -0.3, -0.03, 0xffc837, capeMat);
-    const capeLower = makeHeroBox(0.84, 0.64, 0.05, 0, -0.88, -0.06, 0xffc837, capeMat);
-    this.capePivot.add(capeUpper, capeLower);
+    // =========================================================================
+    // 3. CONTINUOUS SUBDIVIDED FLOWING CLOTH CAPE (1 Mesh, Zero Seams!)
+    // =========================================================================
+    this.capePivot.position.set(0, 0.76, -0.22);
     this.torsoGroup.add(this.capePivot);
 
-    // Left & Right Legs
-    this.leftLegPivot.position.set(-0.18, 0.92, 0);
-    this.rightLegPivot.position.set(0.18, 0.92, 0);
+    this.capeGeom = new THREE.PlaneGeometry(1, CAPE_LENGTH, CAPE_SEG_X, CAPE_SEG_Y);
+    this.capeGeom.translate(0, -CAPE_LENGTH * 0.5, 0);
+    const capePos = this.capeGeom.getAttribute('position') as THREE.BufferAttribute;
+    this.capeBaseX = new Float32Array(capePos.count);
+    this.capeBaseY = new Float32Array(capePos.count);
 
-    const thighL = makeHeroBox(0.24, 0.46, 0.26, 0, -0.23, 0, 0x1e293b, darkTrimMat);
-    const bootL = makeHeroBox(0.27, 0.46, 0.32, 0, -0.68, 0.03, 0xff4b3e, suitMat);
-    this.leftLegPivot.add(thighL, bootL);
+    for (let i = 0; i < capePos.count; i++) {
+      const ny = Math.min(1, Math.max(0, -capePos.getY(i) / CAPE_LENGTH)); // 0 at shoulders, 1 at hem
+      const widthHere = 0.66 + ny * 0.44; // Flares gracefully from 0.66m to 1.10m
+      const bx = capePos.getX(i) * widthHere;
+      const by = capePos.getY(i);
+      this.capeBaseX[i] = bx;
+      this.capeBaseY[i] = by;
+      capePos.setX(i, bx);
+    }
+    this.capeGeom.computeVertexNormals();
 
-    const thighR = makeHeroBox(0.24, 0.46, 0.26, 0, -0.23, 0, 0x1e293b, darkTrimMat);
-    const bootR = makeHeroBox(0.27, 0.46, 0.32, 0, -0.68, 0.03, 0xff4b3e, suitMat);
-    this.rightLegPivot.add(thighR, bootR);
+    const capeMesh = new THREE.Mesh(this.capeGeom, capeMat);
+    this.capePivot.add(capeMesh);
+    this.disposableGeoms.push(this.capeGeom);
 
-    // Overdrive Aura Shell
-    const auraGeom = new THREE.SphereGeometry(1.18, 14, 10);
+    // =========================================================================
+    // 4. SCULPTED LEGS, KNEE GUARDS & GOLDEN WINGED BOOTS (2 Meshes)
+    // =========================================================================
+    this.leftLegPivot.position.set(-0.19, 0.94, 0);
+    this.rightLegPivot.position.set(0.19, 0.94, 0);
+
+    const buildLegGeom = (sideSign: number): THREE.BufferGeometry =>
+      mergeHeroParts([
+        heroPart(new THREE.CapsuleGeometry(0.13, 0.24, 6, 12), DARK_HEX, 0, -0.22, 0),
+        heroPart(new THREE.OctahedronGeometry(0.105, 0), GOLD_HEX, 0, -0.43, 0.1, 0, 0, 0, 0.95, 1.1, 0.55),
+        heroPart(new THREE.CylinderGeometry(0.132, 0.1, 0.36, 12), SUIT_HEX, 0, -0.64, -0.01),
+        heroPart(new THREE.CylinderGeometry(0.144, 0.136, 0.08, 12), GOLD_HEX, 0, -0.48, 0),
+        heroPart(new THREE.SphereGeometry(0.13, 12, 10), SUIT_HEX, 0, -0.85, 0.05, 0, 0, 0, 0.92, 0.65, 1.48),
+        heroPart(new THREE.BoxGeometry(0.23, 0.05, 0.36), GOLD_HEX, 0, -0.9, 0.04),
+        heroPart(
+          new THREE.ConeGeometry(0.045, 0.2, 4),
+          GOLD_HEX,
+          sideSign * 0.13,
+          -0.7,
+          -0.06,
+          -0.85,
+          0,
+          -sideSign * 0.25
+        ),
+      ]);
+
+    const leftLegGeom = buildLegGeom(-1);
+    const rightLegGeom = buildLegGeom(1);
+    this.leftLegPivot.add(new THREE.Mesh(leftLegGeom, bodyMat));
+    this.rightLegPivot.add(new THREE.Mesh(rightLegGeom, bodyMat));
+    this.disposableGeoms.push(leftLegGeom, rightLegGeom);
+
+    this.leftBootAnchor.position.set(0, -0.94, 0.03);
+    this.rightBootAnchor.position.set(0, -0.94, 0.03);
+    this.leftLegPivot.add(this.leftBootAnchor);
+    this.rightLegPivot.add(this.rightBootAnchor);
+
+    // =========================================================================
+    // 5. POOLED PLASMA FIST & BOOT THRUSTER GLOWS (1 InstancedMesh of 4 slots)
+    // =========================================================================
+    const glowSphereGeom = new THREE.SphereGeometry(0.24, 12, 10);
+    this.limbGlowMesh = new THREE.InstancedMesh(glowSphereGeom, this.limbGlowMat, 4);
+    this.limbGlowMesh.frustumCulled = false;
+    this.limbGlowMesh.count = 0;
+    TMP_COLOR.setHex(0xffffff);
+    this.limbGlowMesh.setColorAt(0, TMP_COLOR);
+    this.root.add(this.limbGlowMesh);
+    this.disposableGeoms.push(glowSphereGeom);
+
+    // =========================================================================
+    // 6. OVERDRIVE ENERGY AURA SHELL (1 Mesh, visible only during Overdrive)
+    // =========================================================================
+    const auraGeom = new THREE.IcosahedronGeometry(1.24, 1);
     this.auraMat = new THREE.MeshBasicMaterial({
       color: 0xfacc15,
       transparent: true,
-      opacity: 0.26,
+      opacity: 0.28,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       wireframe: true,
     });
     this.auraMesh = new THREE.Mesh(auraGeom, this.auraMat);
-    this.auraMesh.position.set(0, 1.12, 0);
+    this.auraMesh.position.set(0, 1.1, 0);
     this.auraMesh.visible = false;
     this.visual.add(this.auraMesh);
     this.disposableGeoms.push(auraGeom);
     this.disposableMats.push(this.auraMat);
-
-    // Track all sub-mesh geometries for clean disposal
-    this.visual.traverse((obj) => {
-      if (obj instanceof THREE.Mesh && obj.geometry && obj !== this.auraMesh) {
-        this.disposableGeoms.push(obj.geometry);
-      }
-    });
   }
 
   update(player: PlayerSimState, horizSpeed: number, dt: number): void {
     this.auraClock += dt;
 
-    // Reset default neutral poses
+    // Smooth yaw-turn angular velocity for dynamic cape lateral whip
+    const safeYaw = Number.isFinite(player.yaw) ? player.yaw : 0;
+    let yawDiff = safeYaw - this.prevYaw;
+    while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+    while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+    this.prevYaw = safeYaw;
+    const targetSway = Math.max(-0.6, Math.min(0.6, -yawDiff * 5.8));
+    this.capeTurnSway += (targetSway - this.capeTurnSway) * Math.min(1, dt * 10);
+
+    // Reset neutral base pose
     this.visual.scale.set(1, 1, 1);
     this.visual.rotation.set(0, 0, 0);
-    this.torsoGroup.position.set(0, 0.92, 0);
+    this.torsoGroup.position.set(0, 0.94, 0);
     this.torsoGroup.rotation.set(0, 0, 0);
 
     let lArmX = 0;
-    let lArmZ = 0.14;
+    let lArmZ = 0.16;
     let rArmX = 0;
-    let rArmZ = -0.14;
+    let rArmZ = -0.16;
     let lLegX = 0;
     let rLegX = 0;
+
+    let fistGlowScale = 0;
+    let fistGlowHex = 0x38f9ff;
+    let bootGlowScale = 0;
+    let bootGlowHex = 0x38f9ff;
 
     if (player.jumpCharge > 0.02 && player.grounded) {
       // Coiled Super-Jump crouch
       const c = player.jumpCharge;
-      this.visual.scale.set(1 + c * 0.2, 1 - c * 0.34, 1 + c * 0.2);
-      this.torsoGroup.rotation.x = c * 0.42;
-      lArmX = 0.75 * c;
-      rArmX = 0.75 * c;
-      lArmZ = 0.35;
-      rArmZ = -0.35;
+      this.visual.scale.set(1 + c * 0.18, 1 - c * 0.32, 1 + c * 0.18);
+      this.torsoGroup.rotation.x = c * 0.46;
+      lArmX = 0.78 * c;
+      rArmX = 0.78 * c;
+      lArmZ = 0.36;
+      rArmZ = -0.36;
+      fistGlowScale = 0.6 + c * 0.75;
+      fistGlowHex = c > 0.78 ? 0xff6b35 : 0xfacc15;
+      bootGlowScale = 0.5 + c * 0.65;
+      bootGlowHex = 0x38f9ff;
     } else if (player.isSlamming) {
       // Meteor Comet Dive
-      this.visual.scale.set(0.92, 1.12, 0.92);
-      this.visual.rotation.x = 1.05;
-      lArmX = -2.4;
-      rArmX = -2.4;
-      lLegX = 0.3;
-      rLegX = 0.3;
+      this.visual.scale.set(0.92, 1.14, 0.92);
+      this.visual.rotation.x = 1.12;
+      lArmX = -2.45;
+      rArmX = -2.45;
+      lLegX = 0.35;
+      rLegX = 0.35;
+      fistGlowScale = 1.35;
+      fistGlowHex = 0xff5e3a;
+      bootGlowScale = 1.15;
+      bootGlowHex = 0xfacc15;
     } else if (player.onWall && !player.grounded) {
       // Wall-run / wall-slide brace
       this.torsoGroup.rotation.x = -0.18;
-      this.torsoGroup.rotation.z = 0.14;
+      this.torsoGroup.rotation.z = 0.16;
       lArmX = -1.65;
       rArmX = -0.55;
-      lLegX = -0.45;
+      lLegX = -0.5;
       rLegX = 0.35;
+      bootGlowScale = 0.85;
+      bootGlowHex = 0xfef08a;
     } else if (player.dashTimer > 0) {
-      // Horizontal Supersonic Dash
-      this.visual.rotation.x = 0.65;
+      // Supersonic Flight Dash — classic right-fist spear pose
+      this.visual.rotation.x = 0.76;
       lArmX = 0.85;
-      rArmX = -2.6;
-      lLegX = 0.55;
-      rLegX = -0.35;
+      rArmX = -2.65;
+      lLegX = 0.52;
+      rLegX = -0.32;
+      fistGlowScale = 1.25;
+      fistGlowHex = 0x38f9ff;
+      bootGlowScale = 1.15;
+      bootGlowHex = 0x38f9ff;
     } else if (!player.grounded) {
       // Mid-air superhero soar
-      const rising = player.vel[1] > 4;
-      this.visual.rotation.x = rising ? -0.12 : 0.2;
-      lArmX = rising ? -2.45 : -0.8;
-      rArmX = rising ? -2.45 : -0.8;
+      const rising = player.vel[1] > 3.5;
+      this.visual.rotation.x = rising ? -0.1 : 0.22;
+      lArmX = rising ? -2.45 : -0.78;
+      rArmX = rising ? -2.45 : -0.78;
       lArmZ = 0.28;
       rArmZ = -0.28;
-      lLegX = rising ? -0.42 : 0.15;
-      rLegX = 0.22;
+      lLegX = rising ? -0.46 : 0.15;
+      rLegX = 0.24;
+      bootGlowScale = rising ? 1.05 : 0.65;
+      bootGlowHex = rising ? 0xfacc15 : 0x38f9ff;
     } else if (horizSpeed > 1.2) {
-      // Ground sprint stride
+      // Powerful athletic sprint
       this.stridePhase += horizSpeed * dt * 0.62;
       const swing = Math.sin(this.stridePhase);
-      const lean = Math.min(0.36, horizSpeed * 0.015);
+      const lean = Math.min(0.38, horizSpeed * 0.016);
       this.visual.rotation.x = lean;
-      this.torsoGroup.position.y = 0.92 + Math.abs(Math.cos(this.stridePhase)) * 0.07;
-      lLegX = swing * 0.85;
-      rLegX = -swing * 0.85;
-      lArmX = -swing * 0.78;
-      rArmX = swing * 0.78;
+      this.torsoGroup.position.y = 0.94 + Math.abs(Math.cos(this.stridePhase)) * 0.075;
+      this.torsoGroup.rotation.y = -swing * 0.14;
+      lLegX = swing * 0.88;
+      rLegX = -swing * 0.88;
+      lArmX = -swing * 0.84;
+      rArmX = swing * 0.84;
+      if (horizSpeed > 18) {
+        bootGlowScale = Math.min(0.95, 0.45 + (horizSpeed - 18) * 0.05);
+        bootGlowHex = 0x38f9ff;
+      }
     } else {
-      // Idle superhero breathing stance
-      const breathe = Math.sin(this.auraClock * 2.6) * 0.03;
-      this.torsoGroup.position.y = 0.92 + breathe;
-      lArmX = breathe * 1.5;
-      rArmX = -breathe * 1.5;
+      // Heroic idle breathing stance
+      const breathe = Math.sin(this.auraClock * 2.6) * 0.028;
+      this.torsoGroup.position.y = 0.94 + breathe;
+      lArmX = breathe * 1.4;
+      rArmX = -breathe * 1.4;
+      lArmZ = 0.2;
+      rArmZ = -0.2;
     }
 
-    // 3-Hit Alternating Punch Overlay
+    // 3-Hit Alternating Combo Punch Overlay
     if (player.punchAnimTimer > 0) {
       const t = Math.sin((player.punchAnimTimer / 0.26) * Math.PI);
+      fistGlowScale = 1.35;
       if (player.punchComboStep === 0) {
-        // Right cross
-        this.torsoGroup.rotation.y = -0.45 * t;
-        rArmX = -1.65 * t;
-        lArmX = 0.4 * t;
+        this.torsoGroup.rotation.y = -0.52 * t;
+        rArmX = -1.68 * t;
+        lArmX = 0.45 * t;
+        fistGlowHex = 0x38f9ff;
       } else if (player.punchComboStep === 1) {
-        // Left hook
-        this.torsoGroup.rotation.y = 0.45 * t;
-        lArmX = -1.65 * t;
-        rArmX = 0.4 * t;
+        this.torsoGroup.rotation.y = 0.52 * t;
+        lArmX = -1.68 * t;
+        rArmX = 0.45 * t;
+        fistGlowHex = 0xfacc15;
       } else {
-        // Double power uppercut finisher
-        this.torsoGroup.rotation.x = -0.28 * t;
-        lArmX = -2.35 * t;
-        rArmX = -2.35 * t;
+        this.torsoGroup.rotation.x = -0.32 * t;
+        lArmX = -2.38 * t;
+        rArmX = -2.38 * t;
+        fistGlowHex = 0xff5e3a;
       }
+    }
+
+    if (player.overdriveTimer > 0) {
+      fistGlowScale = Math.max(fistGlowScale, 1.2);
+      bootGlowScale = Math.max(bootGlowScale, 1.05);
+      fistGlowHex = Math.floor(this.auraClock * 10) % 2 === 0 ? 0xfacc15 : 0x38f9ff;
+      bootGlowHex = fistGlowHex;
     }
 
     this.leftArmPivot.rotation.set(lArmX, 0, lArmZ);
     this.rightArmPivot.rotation.set(rArmX, 0, rArmZ);
-    this.leftLegPivot.rotation.set(lLegX, 0, 0);
-    this.rightLegPivot.rotation.set(rLegX, 0, 0);
+    this.leftLegPivot.rotation.set(lLegX, 0, -0.04);
+    this.rightLegPivot.rotation.set(rLegX, 0, 0.04);
 
-    // Dynamic cape flutter
-    const capeLift =
-      0.18 +
-      Math.min(0.95, horizSpeed * 0.036) +
-      Math.max(0, -player.vel[1] * 0.025) +
-      Math.sin(this.auraClock * 11) * (0.04 + Math.min(0.12, horizSpeed * 0.004));
-    this.capePivot.rotation.x = Math.min(1.45, capeLift);
+    this.coreGlowMat.color.setHex(
+      player.overdriveTimer > 0 && Math.floor(this.auraClock * 12) % 2 === 0
+        ? 0xfef08a
+        : 0x38f9ff
+    );
 
-    // Overdrive Aura
+    // =========================================================================
+    // SEAMLESS CONTINUOUS CLOTH WAVE DEFORMATION (63 vertices in-place)
+    // =========================================================================
+    const airFactor = player.grounded ? 0 : 0.25;
+    const baseLift =
+      0.16 +
+      airFactor +
+      Math.min(0.94, horizSpeed * 0.036) +
+      Math.max(0, -player.vel[1] * 0.025);
+    this.capePivot.rotation.x = Math.min(1.44, baseLift);
+    this.capePivot.rotation.y = this.capeTurnSway * 0.35;
+
+    const waveFreq = 8.0 + Math.min(12, horizSpeed * 0.4);
+    const waveAmp = 0.06 + Math.min(0.18, horizSpeed * 0.006) + airFactor * 0.14;
+    const capePos = this.capeGeom.getAttribute('position') as THREE.BufferAttribute;
+
+    for (let i = 0; i < capePos.count; i++) {
+      const bx = this.capeBaseX[i];
+      const by = this.capeBaseY[i];
+      const dist = Math.min(1, Math.max(0, -by / CAPE_LENGTH)); // 0 at clasp, 1 at hem
+      const distCurve = dist * dist;
+
+      // Travelling longitudinal wave + cross-wind edge flutter + turn whip
+      const phase = this.auraClock * waveFreq - dist * 4.2 + Math.abs(bx) * 1.4;
+      const zWave =
+        Math.sin(phase) * waveAmp * distCurve * 1.35 -
+        Math.cos(bx * 2.4) * 0.055 * dist;
+      const xSway = bx + this.capeTurnSway * distCurve * 0.65;
+
+      capePos.setXYZ(i, xSway, by, zWave);
+    }
+    capePos.needsUpdate = true;
+    this.capeGeom.computeVertexNormals();
+
+    // =========================================================================
+    // SYNC POOLED PLASMA FIST & BOOT THRUSTER GLOWS (Zero Allocations)
+    // =========================================================================
+    let glowCount = 0;
+    if (fistGlowScale > 0.05 || bootGlowScale > 0.05) {
+      this.visual.updateMatrixWorld(true);
+      const invRoot = TMP_MAT4.copy(this.root.matrixWorld).invert();
+      const pulse = 0.9 + Math.sin(this.auraClock * 24) * 0.14;
+      TMP_QUAT.identity();
+
+      if (fistGlowScale > 0.05) {
+        const s = fistGlowScale * pulse;
+        TMP_VEC3_B.set(s, s, s);
+        TMP_COLOR.setHex(fistGlowHex);
+
+        TMP_VEC3_C.setFromMatrixPosition(this.leftFistAnchor.matrixWorld).applyMatrix4(invRoot);
+        this.limbGlowMesh.setMatrixAt(glowCount, TMP_MAT4.compose(TMP_VEC3_C, TMP_QUAT, TMP_VEC3_B));
+        this.limbGlowMesh.setColorAt(glowCount, TMP_COLOR);
+        glowCount += 1;
+
+        TMP_MAT4.copy(this.root.matrixWorld).invert();
+        TMP_VEC3_C.setFromMatrixPosition(this.rightFistAnchor.matrixWorld).applyMatrix4(TMP_MAT4);
+        this.limbGlowMesh.setMatrixAt(glowCount, TMP_MAT4.compose(TMP_VEC3_C, TMP_QUAT, TMP_VEC3_B));
+        this.limbGlowMesh.setColorAt(glowCount, TMP_COLOR);
+        glowCount += 1;
+      }
+
+      if (bootGlowScale > 0.05) {
+        const s = bootGlowScale * pulse;
+        TMP_VEC3_B.set(s * 0.85, s * 0.65, s * 1.15);
+        TMP_COLOR.setHex(bootGlowHex);
+
+        TMP_MAT4.copy(this.root.matrixWorld).invert();
+        TMP_VEC3_C.setFromMatrixPosition(this.leftBootAnchor.matrixWorld).applyMatrix4(TMP_MAT4);
+        this.limbGlowMesh.setMatrixAt(glowCount, TMP_MAT4.compose(TMP_VEC3_C, TMP_QUAT, TMP_VEC3_B));
+        this.limbGlowMesh.setColorAt(glowCount, TMP_COLOR);
+        glowCount += 1;
+
+        TMP_MAT4.copy(this.root.matrixWorld).invert();
+        TMP_VEC3_C.setFromMatrixPosition(this.rightBootAnchor.matrixWorld).applyMatrix4(TMP_MAT4);
+        this.limbGlowMesh.setMatrixAt(glowCount, TMP_MAT4.compose(TMP_VEC3_C, TMP_QUAT, TMP_VEC3_B));
+        this.limbGlowMesh.setColorAt(glowCount, TMP_COLOR);
+        glowCount += 1;
+      }
+    }
+
+    this.limbGlowMesh.count = glowCount;
+    if (glowCount > 0) {
+      this.limbGlowMesh.instanceMatrix.needsUpdate = true;
+      if (this.limbGlowMesh.instanceColor) {
+        this.limbGlowMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    // Overdrive Energy Shell
     if (player.overdriveTimer > 0) {
       this.auraMesh.visible = true;
       const pulse = 1.0 + Math.sin(this.auraClock * 18) * 0.1;
       this.auraMesh.scale.set(pulse, pulse * 1.15, pulse);
-      this.auraMesh.rotation.y += dt * 3.8;
-      this.auraMat.color.setHex(Math.floor(this.auraClock * 8) % 2 === 0 ? 0xfacc15 : 0x38f9ff);
-      this.auraMat.opacity = 0.34;
+      this.auraMesh.rotation.y += dt * 4.2;
+      this.auraMesh.rotation.x += dt * 1.4;
+      this.auraMat.color.setHex(Math.floor(this.auraClock * 9) % 2 === 0 ? 0xfacc15 : 0x38f9ff);
+      this.auraMat.opacity = 0.36;
     } else if (player.overdrive >= 100) {
       this.auraMesh.visible = true;
-      const pulse = 0.88 + Math.sin(this.auraClock * 8) * 0.08;
+      const pulse = 0.88 + Math.sin(this.auraClock * 8) * 0.07;
       this.auraMesh.scale.set(pulse, pulse * 1.1, pulse);
       this.auraMesh.rotation.y += dt * 1.6;
       this.auraMat.color.setHex(0xfacc15);

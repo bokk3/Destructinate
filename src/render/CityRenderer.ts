@@ -6,6 +6,7 @@ import type { DebrisPool } from '../sim/DebrisPool';
 import { MAX_TRAFFIC, type TrafficSystem } from '../sim/TrafficSystem';
 import { CellDamageState } from '../sim/types';
 import { createCellGeometries, createDebrisGeometries } from './CityGeometries';
+import type { CityTextureSet } from './ProceduralTextures';
 import { TMP_COLOR, TMP_EULER, TMP_MAT4, TMP_QUAT, TMP_VEC3_A, TMP_VEC3_B } from './scratch';
 
 function usesFixedVertexPalette(kind: CellKindValue): boolean {
@@ -37,10 +38,10 @@ export class CityRenderer {
   private readonly disposableGeoms: THREE.BufferGeometry[] = [];
   private readonly disposableMats: THREE.Material[] = [];
 
-  constructor(city: CityWorld) {
-    this.buildStaticSidewalks(city);
+  constructor(city: CityWorld, textures: CityTextureSet) {
+    this.buildStaticSidewalks(city, textures);
     this.buildStaticRoadMarkings(city);
-    this.buildCellMeshes(city);
+    this.buildCellMeshes(city, textures);
 
     const debrisGeoms = createDebrisGeometries();
     this.disposableGeoms.push(
@@ -49,19 +50,34 @@ export class CityRenderer {
       debrisGeoms.carBody
     );
 
-    const solidDebrisMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    // Separate Material instances per InstancedMesh to avoid WebGL2 attribute/shader collisions
+    const solidDebrisMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.62,
+      metalness: 0.08,
+      flatShading: true,
+    });
     const glassDebrisMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.15,
-      metalness: 0.4,
-      emissive: 0x0b3b59,
-      emissiveIntensity: 0.4,
+      roughness: 0.1,
+      metalness: 0.55,
+      emissive: 0x164e63,
+      emissiveIntensity: 0.48,
+      flatShading: true,
     });
-    const carDebrisMat = new THREE.MeshLambertMaterial({
+    const carDebrisMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
+      roughness: 0.28,
+      metalness: 0.32,
     });
-    this.disposableMats.push(solidDebrisMat, glassDebrisMat, carDebrisMat);
+    const trafficMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.24,
+      metalness: 0.36,
+    });
+    this.disposableMats.push(solidDebrisMat, glassDebrisMat, carDebrisMat, trafficMat);
 
     this.solidDebrisMesh = new THREE.InstancedMesh(
       debrisGeoms.solidChunk,
@@ -89,11 +105,18 @@ export class CityRenderer {
 
     this.trafficMesh = new THREE.InstancedMesh(
       debrisGeoms.carBody,
-      carDebrisMat,
+      trafficMat,
       MAX_TRAFFIC
     );
     this.trafficMesh.frustumCulled = false;
     this.trafficMesh.count = 0;
+
+    // Pre-warm instanceColor buffers prior to frame-0 shader compilation on mobile/tablet GPUs
+    TMP_COLOR.setHex(0xffffff);
+    this.solidDebrisMesh.setColorAt(0, TMP_COLOR);
+    this.glassDebrisMesh.setColorAt(0, TMP_COLOR);
+    this.carDebrisMesh.setColorAt(0, TMP_COLOR);
+    this.trafficMesh.setColorAt(0, TMP_COLOR);
 
     this.group.add(
       this.solidDebrisMesh,
@@ -103,12 +126,17 @@ export class CityRenderer {
     );
   }
 
-  private buildStaticSidewalks(city: CityWorld): void {
+  private buildStaticSidewalks(city: CityWorld, textures: CityTextureSet): void {
     const slabs = city.sidewalks;
     if (slabs.length === 0) return;
 
     const geom = new THREE.BoxGeometry(1, 1, 1);
-    const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: textures.paverMap,
+      roughness: 0.78,
+      metalness: 0.05,
+    });
     this.disposableGeoms.push(geom);
     this.disposableMats.push(mat);
 
@@ -144,7 +172,7 @@ export class CityRenderer {
 
     for (let i = 0; i < markings.length; i++) {
       const m = markings[i];
-      TMP_VEC3_A.set(m.x, 0.015, m.z);
+      TMP_VEC3_A.set(m.x, 0.016, m.z);
       TMP_VEC3_B.set(m.width, 1, m.depth);
       TMP_MAT4.compose(TMP_VEC3_A, TMP_QUAT, TMP_VEC3_B);
       mesh.setMatrixAt(i, TMP_MAT4);
@@ -157,7 +185,7 @@ export class CityRenderer {
     this.group.add(mesh);
   }
 
-  private buildCellMeshes(city: CityWorld): void {
+  private buildCellMeshes(city: CityWorld, textures: CityTextureSet): void {
     const geoms = createCellGeometries();
     for (let k = 0; k < CELL_KIND_COUNT; k++) {
       this.disposableGeoms.push(geoms[k]);
@@ -168,27 +196,54 @@ export class CityRenderer {
       if (k === CellKind.Glass) {
         mat = new THREE.MeshStandardMaterial({
           color: 0xffffff,
+          map: textures.glassMap,
+          emissive: 0x1e6091,
+          emissiveMap: textures.glassMap,
+          emissiveIntensity: 0.42,
           vertexColors: true,
-          roughness: 0.14,
-          metalness: 0.35,
-          emissive: 0x0b3b59,
-          emissiveIntensity: 0.32,
+          roughness: 0.12,
+          metalness: 0.48,
+        });
+      } else if (k === CellKind.Wall) {
+        mat = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: textures.wallMap,
+          vertexColors: true,
+          roughness: 0.55,
+          metalness: 0.06,
+        });
+      } else if (k === CellKind.Pillar) {
+        mat = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: textures.pillarMap,
+          vertexColors: true,
+          roughness: 0.48,
+          metalness: 0.12,
         });
       } else if (k === CellKind.Billboard) {
         mat = new THREE.MeshBasicMaterial({
           color: 0xffffff,
+          map: textures.billboardMap,
           vertexColors: true,
         });
-      } else {
-        mat = new THREE.MeshLambertMaterial({
+      } else if (k === CellKind.Car) {
+        mat = new THREE.MeshStandardMaterial({
           color: 0xffffff,
           vertexColors: true,
+          roughness: 0.25,
+          metalness: 0.34,
+        });
+      } else {
+        mat = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+          roughness: 0.52,
+          metalness: 0.1,
         });
       }
       this.disposableMats.push(mat);
 
       const mesh = new THREE.InstancedMesh(geoms[k], mat, count);
-      // Disable per-mesh frustum culling only if needed; city bounds fit comfortably
       mesh.frustumCulled = false;
       this.cellMeshes[k] = mesh;
       this.group.add(mesh);
@@ -249,15 +304,15 @@ export class CityRenderer {
           this.kindDirtyMatrix[k] = 1;
         } else if (dmgState === CellDamageState.Cracked) {
           const tiltSign = (cid & 1) === 0 ? 1 : -1;
-          TMP_VEC3_A.set(city.cx[cid], city.cy[cid] - 0.04, city.cz[cid]);
-          TMP_EULER.set(0.05 * tiltSign, city.rotY[cid], -0.05 * tiltSign);
+          TMP_VEC3_A.set(city.cx[cid], city.cy[cid] - 0.05, city.cz[cid]);
+          TMP_EULER.set(0.06 * tiltSign, city.rotY[cid], -0.06 * tiltSign);
           TMP_QUAT.setFromEuler(TMP_EULER);
-          TMP_VEC3_B.set(0.97, 0.97, 0.97);
+          TMP_VEC3_B.set(0.96, 0.96, 0.96);
           TMP_MAT4.compose(TMP_VEC3_A, TMP_QUAT, TMP_VEC3_B);
           mesh.setMatrixAt(slot, TMP_MAT4);
 
           const baseHex = usesFixedVertexPalette(k) ? 0xffffff : city.colorHex[cid];
-          TMP_COLOR.setHex(baseHex).multiplyScalar(0.65);
+          TMP_COLOR.setHex(baseHex).multiplyScalar(0.62);
           mesh.setColorAt(slot, TMP_COLOR);
 
           this.kindDirtyMatrix[k] = 1;

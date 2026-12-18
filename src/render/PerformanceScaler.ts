@@ -1,28 +1,52 @@
-import { MAX_DPR, TARGET_MAX_FRAME_MS } from '../shared/constants';
+import {
+  MAX_DPR,
+  MAX_FRAMEBUFFER_PIXELS,
+  TARGET_MAX_FRAME_MS,
+} from '../shared/constants';
 
 const SAMPLE_WINDOW = 60;
 
+export function computeSafeDpr(rawDpr: number, width: number, height: number): number {
+  const safeW = Math.max(1, width);
+  const safeH = Math.max(1, height);
+  const capped = Math.min(Math.max(1, rawDpr || 1), MAX_DPR);
+  const maxByPixels = Math.sqrt(MAX_FRAMEBUFFER_PIXELS / (safeW * safeH));
+  return Number(Math.max(0.85, Math.min(capped, maxByPixels)).toFixed(2));
+}
+
 export class PerformanceScaler {
-  readonly maxDpr: number;
+  maxDpr: number;
   currentDpr: number;
   particleBudgetScale = 1.0;
   emaFrameMs = 16.67;
   fps = 60;
 
+  private readonly rawDeviceDpr: number;
   private readonly frameSamples = new Float32Array(SAMPLE_WINDOW);
   private sampleIndex = 0;
   private sampleCount = 0;
   private cooldownFrames = 0;
 
-  constructor(devicePixelRatio = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1) {
-    this.maxDpr = Math.min(Math.max(1, devicePixelRatio), MAX_DPR);
+  constructor(
+    devicePixelRatio = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+    viewportW = typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280,
+    viewportH = typeof window !== 'undefined' ? window.innerHeight || 720 : 720
+  ) {
+    this.rawDeviceDpr = devicePixelRatio;
+    this.maxDpr = computeSafeDpr(devicePixelRatio, viewportW, viewportH);
     this.currentDpr = this.maxDpr;
   }
 
-  /**
-   * Records frame duration (ms) using a pre-allocated ring buffer.
-   * Returns true if DPR changed so the renderer can resize cleanly.
-   */
+  onViewportResize(width: number, height: number): boolean {
+    const nextMax = computeSafeDpr(this.rawDeviceDpr, width, height);
+    this.maxDpr = nextMax;
+    if (this.currentDpr > nextMax) {
+      this.currentDpr = nextMax;
+      return true;
+    }
+    return false;
+  }
+
   recordFrame(frameMs: number): boolean {
     const clampedMs = Math.min(Math.max(frameMs, 1), 100);
     this.frameSamples[this.sampleIndex] = clampedMs;
@@ -46,14 +70,13 @@ export class PerformanceScaler {
     }
 
     if (this.emaFrameMs > TARGET_MAX_FRAME_MS) {
-      // Gracefully trim particle budget first, then DPR if still above 20ms
       if (this.particleBudgetScale > 0.35) {
         this.particleBudgetScale = Math.max(0.35, this.particleBudgetScale - 0.15);
         this.cooldownFrames = 30;
         return false;
       }
-      if (this.currentDpr > 1.0) {
-        this.currentDpr = Math.max(1.0, Number((this.currentDpr - 0.25).toFixed(2)));
+      if (this.currentDpr > 0.85) {
+        this.currentDpr = Math.max(0.85, Number((this.currentDpr - 0.2).toFixed(2)));
         this.cooldownFrames = 45;
         return true;
       }
