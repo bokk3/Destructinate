@@ -558,6 +558,66 @@
       <div id="controls-hint">
         WASD: Sprint · Space (x4): Quad Jump (Hold=Boost) · Shift/E: 3D Air Dash (x2) · Click: Punch · R-Click/C: Slam · Scroll: Zoom
       </div>
+
+      <!-- Greeting / Title Menu Screen -->
+      <div id="welcome-screen" class="visible" role="dialog" aria-modal="true" aria-label="Welcome to Destructinate">
+        <div class="welcome-card allow-touch-scroll">
+          <div class="welcome-brand">
+            <img class="welcome-logo" src="/icon-192.png" alt="Destructinate emblem" width="84" height="84" />
+            <h1 class="welcome-title">DESTRUCTINATE</h1>
+            <p class="welcome-subtitle">2120 SKYLINE SUPERHERO CITY-SMASHER</p>
+          </div>
+
+          <div class="welcome-modes" role="radiogroup" aria-label="Game Mode">
+            <button
+              id="welcome-mode-sandbox"
+              class="welcome-mode-btn active"
+              type="button"
+              data-mode="sandbox"
+            >
+              <span class="wmode-name">FREE ROAM</span>
+              <span class="wmode-desc">Endless city carnage</span>
+            </button>
+            <button
+              id="welcome-mode-blitz"
+              class="welcome-mode-btn"
+              type="button"
+              data-mode="blitz"
+            >
+              <span class="wmode-name">2-MIN BLITZ</span>
+              <span class="wmode-desc">Timed high-score run</span>
+            </button>
+            <button
+              id="welcome-mode-pvp"
+              class="welcome-mode-btn"
+              type="button"
+              data-mode="pvp"
+            >
+              <span class="wmode-name">PVP ARENA</span>
+              <span class="wmode-desc">2–4 player brawl</span>
+            </button>
+          </div>
+
+          <button id="btn-welcome-play" class="welcome-play-btn" type="button">
+            PLAY NOW
+          </button>
+
+          <div class="welcome-secondary-row">
+            <button id="btn-welcome-account" class="welcome-sec-btn" type="button">
+              SIGN IN / ACCOUNT
+            </button>
+            <button id="btn-welcome-scores" class="welcome-sec-btn" type="button">
+              SCOREBOARD &amp; MISSIONS
+            </button>
+          </div>
+
+          <div class="welcome-controls-grid">
+            <div class="wctrl-chip"><strong>MOVE</strong> WASD / Left Thumb</div>
+            <div class="wctrl-chip"><strong>SMASH</strong> Click / Punch &amp; Slam</div>
+            <div class="wctrl-chip"><strong>3D AIR</strong> Space x4 · Shift Dash</div>
+          </div>
+        </div>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

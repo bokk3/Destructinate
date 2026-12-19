@@ -126,6 +126,9 @@ function main(): void {
 
   let hitStopMs = 0;
   let hitStopCooldownMs = 0;
+  let welcomeOpen = true;
+  let hudModalOpen = false;
+  let selectedWelcomeMode: 'sandbox' | 'blitz' | 'pvp' = 'sandbox';
   let accumulator = 0;
   let poseSendAccum = 0;
   let progressSyncAccum = 0;
@@ -614,7 +617,8 @@ function main(): void {
         sim.setMode('sandbox');
       },
       onModalVisibilityChange: (open: boolean) => {
-        input.setModalOpen(open);
+        hudModalOpen = open;
+        input.setModalOpen(open || welcomeOpen);
       },
       getCurrentRunId: () => currentRunId,
       getLatestSim: () => sim,
@@ -676,9 +680,68 @@ function main(): void {
     pvp.setHandle(api.getHandle());
   });
 
+  // Greeting / Title Menu Screen wiring
+  const welcomeScreenEl = document.getElementById('welcome-screen');
+  const welcomePlayBtn = document.getElementById('btn-welcome-play');
+  const welcomeAccBtn = document.getElementById('btn-welcome-account');
+  const welcomeScoresBtn = document.getElementById('btn-welcome-scores');
+  const welcomeModeBtns = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('.welcome-mode-btn')
+  );
+
+  const dismissWelcome = (modeOverride?: 'sandbox' | 'blitz' | 'pvp'): void => {
+    if (!welcomeOpen) return;
+    welcomeOpen = false;
+    welcomeScreenEl?.classList.remove('visible');
+    sound.unlock();
+    const targetMode = modeOverride ?? selectedWelcomeMode;
+    if (targetMode === 'blitz') {
+      startNewRun('blitz', currentSeed);
+      input.setModalOpen(hudModalOpen);
+    } else if (targetMode === 'pvp') {
+      input.setModalOpen(true);
+      document.getElementById('btn-pvp')?.click();
+    } else {
+      input.setModalOpen(hudModalOpen);
+    }
+  };
+
+  if (welcomeScreenEl) {
+    input.setModalOpen(true);
+    for (let i = 0; i < welcomeModeBtns.length; i++) {
+      const btn = welcomeModeBtns[i];
+      btn.addEventListener('click', () => {
+        const m = btn.dataset.mode;
+        if (m === 'sandbox' || m === 'blitz' || m === 'pvp') {
+          selectedWelcomeMode = m;
+          for (let j = 0; j < welcomeModeBtns.length; j++) {
+            welcomeModeBtns[j].classList.toggle('active', welcomeModeBtns[j] === btn);
+          }
+        }
+      });
+    }
+    welcomePlayBtn?.addEventListener('click', () => dismissWelcome());
+    welcomeAccBtn?.addEventListener('click', () => {
+      document.getElementById('btn-account')?.click();
+    });
+    welcomeScoresBtn?.addEventListener('click', () => {
+      document.getElementById('btn-leaderboard')?.click();
+    });
+    window.addEventListener('keydown', (ev) => {
+      if (!welcomeOpen || hudModalOpen) return;
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        dismissWelcome();
+      }
+    });
+  } else {
+    welcomeOpen = false;
+  }
+
   // Auto-join ?room=CODE invite URL if present
   const inviteCode = new URLSearchParams(window.location.search).get('room');
   if (inviteCode && inviteCode.trim().length >= 3) {
+    dismissWelcome('sandbox');
     window.history.replaceState({}, '', window.location.pathname);
     hud.showPublicToast(`JOINING INVITE ${inviteCode.toUpperCase()}...`);
     void pvp.connectToPeer(inviteCode).then((ok) => {
@@ -740,7 +803,12 @@ function main(): void {
       renderer.setDpr(perf.currentDpr, w, h);
     }
 
-    input.updateCameraAutoAlign(rawDtSec, sim.state.player);
+    if (welcomeOpen) {
+      // Gentle cinematic skyline orbit behind the greeting menu
+      input.cameraYaw += rawDtSec * 0.14;
+    } else {
+      input.updateCameraAutoAlign(rawDtSec, sim.state.player);
+    }
 
     frameDestructionEvents.length = 0;
     frameActionEvents.length = 0;
