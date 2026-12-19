@@ -2167,6 +2167,47 @@ export class Simulation {
     }
   }
 
+  /**
+   * Camera occlusion: fraction (0..1) of the segment from -> to that is free of building cells.
+   * Used so the follow camera pulls in instead of clipping through towers (e.g. while wall climbing).
+   */
+  cameraClearFraction(
+    fx: number,
+    fy: number,
+    fz: number,
+    tx: number,
+    ty: number,
+    tz: number
+  ): number {
+    const dx = tx - fx;
+    const dy = ty - fy;
+    const dz = tz - fz;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 0.01) return 1;
+    const steps = Math.max(2, Math.ceil(len / 0.9));
+    const pad = 0.45;
+    const c = this.city;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const x = fx + dx * t;
+      const y = fy + dy * t;
+      const z = fz + dz * t;
+      const n = c.queryAABB(x - pad, z - pad, x + pad, z + pad, this.queryScratch);
+      for (let j = 0; j < n; j++) {
+        const cid = this.queryScratch[j];
+        if (c.buildingId[cid] < 0) continue;
+        if (
+          Math.abs(x - c.cx[cid]) <= c.hx[cid] + pad &&
+          Math.abs(y - c.cy[cid]) <= c.hy[cid] + pad &&
+          Math.abs(z - c.cz[cid]) <= c.hz[cid] + pad
+        ) {
+          return (i - 1) / steps;
+        }
+      }
+    }
+    return 1;
+  }
+
   getGroundHeightAt(x: number, z: number, maxY: number): number {
     let bestY = 0;
     const slabs = this.city.sidewalks;

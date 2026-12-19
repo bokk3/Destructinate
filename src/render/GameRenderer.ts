@@ -147,6 +147,10 @@ export class GameRenderer {
   // Dedicated private Vector3 instances (never aliased by shared render scratchpads!)
   private readonly heroInterpPos = new THREE.Vector3();
   private readonly camDesiredPos = new THREE.Vector3();
+  private camClear = 1;
+  private camLeadX = 0;
+  private camLeadZ = 0;
+  private camClimbLook = 0;
   private readonly cameraTarget = new THREE.Vector3();
   private readonly projectScratch = new THREE.Vector3();
   private readonly camDirScratch = new THREE.Vector3();
@@ -732,8 +736,32 @@ export class GameRenderer {
     const camFloorY = sim.getGroundHeightAt(camX, camZ, rawCamY) + 1.1;
     const lookUpLift = Math.max(0, 0.18 - cameraPitch) * 9.5;
 
-    this.camDesiredPos.set(camX, Math.max(rawCamY, camFloorY), camZ);
-    this.camera.position.lerp(this.camDesiredPos, 0.25);
+    // Occlusion: pull the camera in along the boom instead of clipping through towers
+    const headX = this.heroInterpPos.x;
+    const headY = this.heroInterpPos.y + 2.15;
+    const headZ = this.heroInterpPos.z;
+    const desiredY = Math.max(rawCamY, camFloorY);
+    const boomLen = Math.hypot(camX - headX, desiredY - headY, camZ - headZ);
+    const minClear = Math.min(1, 3.2 / Math.max(0.01, boomLen));
+    const clearNow = Math.max(
+      minClear,
+      sim.cameraClearFraction(headX, headY, headZ, camX, desiredY, camZ)
+    );
+    const snapping = clearNow < this.camClear;
+    if (snapping) {
+      this.camClear = clearNow;
+    } else {
+      this.camClear += (clearNow - this.camClear) * (1 - Math.exp(-frameDt * 2.5));
+    }
+    const k = this.camClear;
+    this.camDesiredPos.set(
+      headX + (camX - headX) * k,
+      headY + (desiredY - headY) * k,
+      headZ + (camZ - headZ) * k
+    );
+    // Frame-rate independent follow (≈0.23 per frame at 60 FPS); near-instant while being pushed in
+    const follow = snapping || k < 0.98 ? 1 - Math.exp(-frameDt * 45) : 1 - Math.exp(-frameDt * 16);
+    this.camera.position.lerp(this.camDesiredPos, follow);
 
     this.shakeClock += frameDt;
     if (this.trauma > 0.001) {
@@ -748,10 +776,17 @@ export class GameRenderer {
     this.camera.position.y += shakeY * 0.6;
     this.camera.position.z += shakeZ * 0.6;
 
+    // Look slightly ahead of motion, up while climbing, down while plunging
+    const leadBlend = 1 - Math.exp(-frameDt * 5);
+    this.camLeadX += (Math.max(-2.4, Math.min(2.4, p.vel[0] * 0.1)) - this.camLeadX) * leadBlend;
+    this.camLeadZ += (Math.max(-2.4, Math.min(2.4, p.vel[2] * 0.1)) - this.camLeadZ) * leadBlend;
+    const climbingNow = p.onWall && p.vel[1] > 1 ? 3.6 : 0;
+    this.camClimbLook += (climbingNow - this.camClimbLook) * leadBlend;
+    const fallLook = p.vel[1] < -15 ? Math.min(3, (-p.vel[1] - 15) * 0.08) : 0;
     this.cameraTarget.set(
-      this.heroInterpPos.x + shakeX * 0.45,
-      this.heroInterpPos.y + 1.75 + lookUpLift + shakeY * 0.45,
-      this.heroInterpPos.z + shakeZ * 0.45
+      this.heroInterpPos.x + this.camLeadX + shakeX * 0.45,
+      this.heroInterpPos.y + 1.75 + lookUpLift + this.camClimbLook - fallLook + shakeY * 0.45,
+      this.heroInterpPos.z + this.camLeadZ + shakeZ * 0.45
     );
     this.camera.lookAt(this.cameraTarget);
 

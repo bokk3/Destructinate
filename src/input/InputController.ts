@@ -532,6 +532,13 @@ export class InputController {
     ) {
       return;
     }
+    // Wall climbing: swing the camera out to the open side so the wall stays in view, not the building interior
+    if (player.onWall && !player.grounded && this.timeSinceManualLook > 0.6) {
+      const wallYaw = Math.atan2(player.wallNormal[0], player.wallNormal[2]);
+      const wallDiff = wrapAngleDelta(wallYaw - this.cameraYaw);
+      this.cameraYaw += wallDiff * Math.min(1, dt * 3.2);
+      return;
+    }
     if (this.timeSinceManualLook < 0.85) return;
 
     const speed = Math.hypot(player.vel[0], player.vel[2]);
