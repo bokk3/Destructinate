@@ -17,12 +17,17 @@ migrations_dir = "migrations"
 
 [durable_objects]
 bindings = [
-  { name = "PVP_ROOMS", class_name = "PvpRoomRelay" }
+  { name = "PVP_ROOMS", class_name = "PvpRoomRelay" },
+  { name = "SOCIAL_SHARDS", class_name = "SocialShardDO" }
 ]
 
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["PvpRoomRelay"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["SocialShardDO"]
 
 # Optional Free-Tier KV cache for top leaderboard reads:
 # [[kv_namespaces]]

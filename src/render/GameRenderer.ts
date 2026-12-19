@@ -269,7 +269,7 @@ export class GameRenderer {
 
     this.remoteHeroes = [];
     this.remoteShadows = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 20; i++) {
       const rh = new HeroModel(i + 1);
       rh.root.visible = false;
       this.scene.add(rh.root);

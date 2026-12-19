@@ -542,6 +542,94 @@ export class Simulation {
     });
   }
 
+  /**
+   * Maps newly shattered local cell IDs from DestructionEvents into compact
+   * per-block local indices (`"gx,gz" -> localIdx[]`) for Social Shard sync.
+   */
+  collectBlockBreaksFromEvents(
+    events: readonly DestructionEvent[]
+  ): Record<string, number[]> | null {
+    if (events.length === 0) return null;
+    const ranges = this.city.blockRanges;
+    let out: Record<string, number[]> | null = null;
+    for (let i = 0; i < events.length; i++) {
+      const cid = events[i].cellId;
+      for (let r = 0; r < ranges.length; r++) {
+        const range = ranges[r];
+        if (cid >= range.startCell && cid < range.endCell) {
+          if (!out) out = {};
+          let arr = out[range.key];
+          if (!arr) {
+            arr = [];
+            out[range.key] = arr;
+          }
+          arr.push(cid - range.startCell);
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Applies remote destruction deltas received from a Social Shard into both
+   * `persistedDestroyed` and the currently loaded 5x5 CityWorld.
+   */
+  applyRemoteBlockBreaks(blocks: Record<string, number[]>): void {
+    const ranges = this.city.blockRanges;
+    const shatterIds: number[] = [];
+
+    for (const [key, localIndices] of Object.entries(blocks)) {
+      if (!Array.isArray(localIndices) || localIndices.length === 0) continue;
+      let saved = this.persistedDestroyed.get(key);
+      if (!saved) {
+        saved = new Set<number>();
+        this.persistedDestroyed.set(key, saved);
+      }
+      for (let i = 0; i < localIndices.length; i++) {
+        saved.add(localIndices[i]);
+      }
+
+      for (let r = 0; r < ranges.length; r++) {
+        const range = ranges[r];
+        if (range.key !== key) continue;
+        for (let i = 0; i < localIndices.length; i++) {
+          const cid = range.startCell + localIndices[i];
+          if (cid >= range.startCell && cid < range.endCell) {
+            shatterIds.push(cid);
+          }
+        }
+        break;
+      }
+    }
+
+    if (shatterIds.length > 0) {
+      this.city.applyDestroyedCellIds(shatterIds);
+    }
+  }
+
+  /**
+   * Applies a server-triggered Nanite Reconstruction Wave for rebuilt blocks.
+   */
+  applyBlockRebuild(keys: readonly string[]): boolean {
+    let affectsActive = false;
+    const ranges = this.city.blockRanges;
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      this.persistedDestroyed.delete(key);
+      for (let r = 0; r < ranges.length; r++) {
+        if (ranges[r].key === key) {
+          affectsActive = true;
+          break;
+        }
+      }
+    }
+    if (affectsActive) {
+      this.streamCityTo(this.city.centerGx, this.city.centerGz);
+    }
+    return affectsActive;
+  }
+
   private checkBountyCollapses(): void {
     const p = this.state.player;
     const bounties = this.state.bountyBuildings;

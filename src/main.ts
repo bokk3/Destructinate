@@ -9,6 +9,7 @@ import { InputController } from './input/InputController';
 import { ApiClient, generateSafeId } from './net/ApiClient';
 import { PvpNetworkManager } from './net/PvpNetworkManager';
 import type { PvpPlayerPosePacket, PvpRosterPlayer } from './net/PvpProtocol';
+import { ShardClient, type ShardPeerInfo } from './net/ShardClient';
 import { GameRenderer } from './render/GameRenderer';
 import { PerformanceScaler } from './render/PerformanceScaler';
 import { evaluateProgressUnlocks } from './shared/missionsAndAchievements';
@@ -128,7 +129,8 @@ function main(): void {
   let hitStopCooldownMs = 0;
   let welcomeOpen = true;
   let hudModalOpen = false;
-  let selectedWelcomeMode: 'sandbox' | 'blitz' | 'pvp' = 'sandbox';
+  let selectedWelcomeMode: 'social' | 'sandbox' | 'blitz' | 'pvp' = 'social';
+  let lastShardCityRevision = -1;
   let accumulator = 0;
   let poseSendAccum = 0;
   let progressSyncAccum = 0;
@@ -202,9 +204,9 @@ function main(): void {
   };
 
   const sendImmediatePose = (): void => {
-    if (!pvp.inMatch) return;
+    if (!pvp.inMatch && !shard.inShard) return;
     const p = sim.state.player;
-    outboundPose.id = pvp.localPeerId;
+    outboundPose.id = pvp.inMatch ? pvp.localPeerId : shard.localPeerId;
     outboundPose.p[0] = p.pos[0];
     outboundPose.p[1] = p.pos[1];
     outboundPose.p[2] = p.pos[2];
@@ -223,7 +225,11 @@ function main(): void {
     outboundPose.hp = p.hp;
     outboundPose.inv = p.invulnTimer;
     outboundPose.ko = p.koRespawnTimer;
-    pvp.sendPose(outboundPose);
+    if (pvp.inMatch) {
+      pvp.sendPose(outboundPose);
+    } else if (shard.inShard) {
+      shard.sendPose(outboundPose);
+    }
   };
 
   const makeFreshSeed = (): number => {
@@ -231,6 +237,9 @@ function main(): void {
   };
 
   const startNewRun = (mode: RunMode, nextSeed: number): void => {
+    if (shard.inShard && mode === 'blitz') {
+      shard.leaveShard(false);
+    }
     currentSeed = nextSeed >>> 0;
     currentRunId = generateSafeId();
     transport.dispose();
@@ -687,6 +696,191 @@ function main(): void {
     pvp.setHandle(api.getHandle());
   });
 
+  // Phase 2: 24-Player Social Megacity Shard Client & HUD Wiring
+  const shardBarEl = document.getElementById('shard-status-bar');
+  const shardNameBadgeEl = document.getElementById('shard-name-badge');
+  const shardCountBadgeEl = document.getElementById('shard-count-badge');
+  const shardPingBadgeEl = document.getElementById('shard-ping-badge');
+  const btnSocialShardEl = document.getElementById('btn-social-shard') as HTMLButtonElement | null;
+  const btnShardPvpFlagEl = document.getElementById('btn-shard-pvp-flag') as HTMLButtonElement | null;
+  const btnShardLeaveEl = document.getElementById('btn-shard-leave') as HTMLButtonElement | null;
+
+  const syncShardRosterToSim = (roster: readonly ShardPeerInfo[]): void => {
+    const aliveIds = new Set<string>();
+    for (let i = 0; i < roster.length; i++) {
+      const entry = roster[i];
+      if (entry.peerId === shard.localPeerId) {
+        sim.state.player.colorSlot = entry.colorSlot;
+        continue;
+      }
+      aliveIds.add(entry.peerId);
+      const rp = sim.upsertRemotePlayer(entry.peerId, entry.handle, entry.colorSlot);
+      rp.hp = entry.hp;
+      rp.maxHp = entry.maxHp;
+    }
+    for (let i = sim.remotePlayers.length - 1; i >= 0; i--) {
+      if (!aliveIds.has(sim.remotePlayers[i].actorId)) {
+        seenFirstPoseIds.delete(sim.remotePlayers[i].actorId);
+        sim.removeRemotePlayer(sim.remotePlayers[i].actorId);
+      }
+    }
+    if (shardCountBadgeEl) {
+      shardCountBadgeEl.textContent = `${roster.length}/24`;
+    }
+  };
+
+  const updateShardUi = (): void => {
+    const active = shard.inShard;
+    shardBarEl?.classList.toggle('visible', active);
+    btnSocialShardEl?.classList.toggle('in-shard', active);
+    if (btnSocialShardEl) {
+      btnSocialShardEl.textContent = active ? `SHARD ${shard.shardId.toUpperCase()}` : 'SOCIAL 24P';
+    }
+    if (shardNameBadgeEl && active) {
+      shardNameBadgeEl.textContent = `SHARD ${shard.shardId.toUpperCase()}`;
+    }
+    if (btnShardPvpFlagEl) {
+      btnShardPvpFlagEl.textContent = shard.pvpFlagged ? 'PVP ON' : 'SAFE';
+      btnShardPvpFlagEl.classList.toggle('is-pvp', shard.pvpFlagged);
+    }
+  };
+
+  const shard = new ShardClient({
+    onJoined: (info) => {
+      if (pvp.inMatch) {
+        void pvp.disconnect();
+      }
+      currentSeed = info.worldSeed >>> 0;
+      currentRunId = generateSafeId();
+      seenFirstPoseIds.clear();
+      transport.dispose();
+      transport = new LocalLoopbackTransport(currentSeed, 'hero-local');
+      sim = new Simulation(transport.worldSeed, transport.localActorId, 'sandbox', true);
+      syncCareerIntoSim(true);
+      sim.state.player.colorSlot = info.assignedSlot;
+      lastShardCityRevision = sim.cityRevision;
+      syncShardRosterToSim(info.roster);
+      renderer.resetCity(sim);
+      hud.resetForNewRun(sim);
+      updateShardUi();
+      shard.sendSectorSubscription(
+        sim.city.minGx,
+        sim.city.maxGx,
+        sim.city.minGz,
+        sim.city.maxGz
+      );
+      sendImmediatePose();
+      hud.showPublicToast(
+        `SOCIAL SHARD ${info.shardId.toUpperCase()} (${info.roster.length}/${info.maxPlayers} HEROES) · PRESS M FOR MAP`
+      );
+    },
+    onRosterUpdated: (roster) => {
+      syncShardRosterToSim(roster);
+    },
+    onRemotePose: (pose) => {
+      if (!shard.inShard || pose.id === shard.localPeerId) return;
+      let rp = sim.remotePlayers.find((r) => r.actorId === pose.id);
+      if (!rp) {
+        const info = shard.roster.find((r) => r.peerId === pose.id);
+        rp = sim.upsertRemotePlayer(pose.id, info?.handle || 'Hero', info?.colorSlot ?? 1);
+      }
+      const isFirst = !seenFirstPoseIds.has(pose.id);
+      seenFirstPoseIds.add(pose.id);
+      rp.targetPos[0] = pose.p[0];
+      rp.targetPos[1] = pose.p[1];
+      rp.targetPos[2] = pose.p[2];
+      if (isFirst) {
+        rp.pos[0] = pose.p[0];
+        rp.pos[1] = pose.p[1];
+        rp.pos[2] = pose.p[2];
+        rp.prevPos[0] = pose.p[0];
+        rp.prevPos[1] = pose.p[1];
+        rp.prevPos[2] = pose.p[2];
+        rp.yaw = pose.y;
+      }
+      rp.vel[0] = pose.v[0];
+      rp.vel[1] = pose.v[1];
+      rp.vel[2] = pose.v[2];
+      rp.targetYaw = pose.y;
+      rp.grounded = (pose.f & 1) !== 0;
+      rp.onWall = (pose.f & 2) !== 0;
+      rp.isSlamming = (pose.f & 4) !== 0;
+      rp.jumpCharge = pose.jc;
+      rp.jumpsUsed = pose.ju;
+      rp.punchComboStep = pose.ps;
+      rp.punchAnimTimer = pose.pt;
+      rp.dashTimer = pose.dt;
+      rp.overdriveTimer = pose.ot;
+      rp.hp = pose.hp;
+      rp.invulnTimer = pose.inv;
+      rp.koRespawnTimer = pose.ko;
+    },
+    onBlockBreaks: (blocks) => {
+      if (!shard.inShard) return;
+      sim.applyRemoteBlockBreaks(blocks);
+    },
+    onBlockRebuild: (keys) => {
+      if (!shard.inShard) return;
+      const rebuiltNearby = sim.applyBlockRebuild(keys);
+      if (rebuiltNearby) {
+        hud.showPublicToast('NANITE REBUILD WAVE — DISTRICT RESTORED!');
+      }
+    },
+    onPvpDamage: (msg) => {
+      if (!shard.inShard) return;
+      if (msg.targetId === shard.localPeerId) {
+        sim.applyLocalPvpDamage(msg.newHp, msg.impulse[0], msg.impulse[1], msg.impulse[2]);
+        hud.triggerDamageFlash();
+        renderer.addTrauma(0.45);
+      }
+    },
+    onPingUpdated: (pingMs) => {
+      if (shardPingBadgeEl) {
+        shardPingBadgeEl.textContent = `${pingMs}ms`;
+      }
+    },
+    onDisconnected: (reason) => {
+      sim.clearRemotePlayers();
+      seenFirstPoseIds.clear();
+      updateShardUi();
+      hud.showPublicToast(reason.toUpperCase());
+    },
+  });
+
+  const joinSocialWorld = async (): Promise<void> => {
+    if (shard.inShard) {
+      hud.showPublicToast(`ALREADY IN SHARD ${shard.shardId.toUpperCase()} (${shard.roster.length}/24)`);
+      return;
+    }
+    hud.showPublicToast('CONNECTING TO 24P SOCIAL SHARD...');
+    const ok = await shard.joinAutoShard(api.getHandle());
+    if (!ok) {
+      hud.showPublicToast('COULD NOT REACH SOCIAL SHARD — PLAYING SOLO ROAM');
+    }
+  };
+
+  btnSocialShardEl?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    btnSocialShardEl.blur();
+    void joinSocialWorld();
+  });
+  btnShardPvpFlagEl?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    btnShardPvpFlagEl.blur();
+    shard.setPvpFlag(!shard.pvpFlagged);
+    updateShardUi();
+    hud.showPublicToast(
+      shard.pvpFlagged
+        ? 'OPT-IN PVP ENABLED (OUTSIDE CENTRAL PLAZA)'
+        : 'SAFE CO-OP MODE ENABLED'
+    );
+  });
+  btnShardLeaveEl?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    btnShardLeaveEl.blur();
+    shard.leaveShard(true);
+  });
+
   // Greeting / Title Menu Screen wiring
   const welcomeScreenEl = document.getElementById('welcome-screen');
   const welcomePlayBtn = document.getElementById('btn-welcome-play');
@@ -696,7 +890,7 @@ function main(): void {
     document.querySelectorAll<HTMLButtonElement>('.welcome-mode-btn')
   );
 
-  const dismissWelcome = (modeOverride?: 'sandbox' | 'blitz' | 'pvp'): void => {
+  const dismissWelcome = (modeOverride?: 'social' | 'sandbox' | 'blitz' | 'pvp'): void => {
     if (!welcomeOpen) return;
     welcomeOpen = false;
     welcomeScreenEl?.classList.remove('visible');
@@ -705,7 +899,10 @@ function main(): void {
     }
     sound.unlock();
     const targetMode = modeOverride ?? selectedWelcomeMode;
-    if (targetMode === 'blitz') {
+    if (targetMode === 'social') {
+      input.setModalOpen(hudModalOpen);
+      void joinSocialWorld();
+    } else if (targetMode === 'blitz') {
       startNewRun('blitz', makeFreshSeed());
       hud.showPublicToast('2-MINUTE BLITZ STARTED — GO!');
       input.setModalOpen(hudModalOpen);
@@ -723,7 +920,7 @@ function main(): void {
       const btn = welcomeModeBtns[i];
       btn.addEventListener('click', () => {
         const m = btn.dataset.mode;
-        if (m === 'sandbox' || m === 'blitz' || m === 'pvp') {
+        if (m === 'social' || m === 'sandbox' || m === 'blitz' || m === 'pvp') {
           selectedWelcomeMode = m;
           for (let j = 0; j < welcomeModeBtns.length; j++) {
             welcomeModeBtns[j].classList.toggle('active', welcomeModeBtns[j] === btn);
@@ -875,6 +1072,28 @@ function main(): void {
             pvp.sendRespawn(spawnPos);
           }
           wasLocalKo = sim.state.player.koRespawnTimer > 0;
+        } else if (shard.inShard) {
+          if (sim.events.length > 0) {
+            const breaks = sim.collectBlockBreaksFromEvents(sim.events);
+            if (breaks) {
+              shard.sendBlockBreaks(breaks);
+            }
+          }
+          if (sim.cityRevision !== lastShardCityRevision) {
+            lastShardCityRevision = sim.cityRevision;
+            shard.sendSectorSubscription(
+              sim.city.minGx,
+              sim.city.maxGx,
+              sim.city.minGz,
+              sim.city.maxGz
+            );
+          }
+          if (shard.pvpFlagged && sim.pvpHits.length > 0) {
+            for (let i = 0; i < sim.pvpHits.length; i++) {
+              const hit = sim.pvpHits[i];
+              shard.sendHitClaim(hit.targetId, hit.damage, hit.impulse, hit.impactPos, hit.move);
+            }
+          }
         }
 
         for (let i = 0; i < sim.events.length; i++) {
@@ -897,7 +1116,7 @@ function main(): void {
     }
 
     const p = sim.state.player;
-    if (pvp.inMatch) {
+    if (pvp.inMatch || shard.inShard) {
       sim.interpolateRemotePlayers(rawDtSec);
       poseSendAccum += rawDtSec;
       if (poseSendAccum >= 0.05) {

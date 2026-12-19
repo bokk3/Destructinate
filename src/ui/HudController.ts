@@ -41,7 +41,7 @@ import type { DestructionEvent, HeroActionEvent } from '../sim/protocol';
 import type { RunMode } from '../sim/types';
 
 const XP_POPUP_POOL_SIZE = 24;
-const PVP_NAMEPLATE_POOL_SIZE = 3;
+const PVP_NAMEPLATE_POOL_SIZE = 20;
 
 type PopupVariant = 'normal' | 'gold' | 'cyan' | 'collapse' | 'damage';
 
@@ -890,6 +890,23 @@ export class HudController {
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.6;
       ctx.strokeRect(ax, ay, aw, ah);
+
+      // Remote Shard / PvP Heroes on World Map
+      for (let i = 0; i < sim.remotePlayers.length; i++) {
+        const rp = sim.remotePlayers[i];
+        if (rp.hp <= 0 || rp.koRespawnTimer > 0) continue;
+        const rGx = Math.max(-radius, Math.min(radius, worldToBlockCoord(rp.pos[0])));
+        const rGz = Math.max(-radius, Math.min(radius, worldToBlockCoord(rp.pos[2])));
+        const rx = pad + (rGx + radius + 0.5) * cellPx;
+        const ry = pad + (rGz + radius + 0.5) * cellPx;
+        ctx.fillStyle = getHeroPalette(rp.colorSlot).cssColor;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(rx, ry, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
 
       // Hero dot
       const hGx = Math.max(-radius, Math.min(radius, worldToBlockCoord(p.pos[0])));

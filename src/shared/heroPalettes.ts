@@ -50,6 +50,26 @@ export const HERO_PALETTES: readonly HeroColorPalette[] = [
     coreHex: 0xfef08a,
     cssColor: '#c084fc',
   },
+  {
+    slot: 4,
+    name: 'Solar Apex',
+    suitHex: 0xf59e0b,
+    darkHex: 0x1f1608,
+    trimHex: 0xfff7ed,
+    capeHex: 0xef4444,
+    coreHex: 0x38f9ff,
+    cssColor: '#fbbf24',
+  },
+  {
+    slot: 5,
+    name: 'Neon Pulse',
+    suitHex: 0xec4899,
+    darkHex: 0x240b1d,
+    trimHex: 0x22d3ee,
+    capeHex: 0xfacc15,
+    coreHex: 0x67e8f9,
+    cssColor: '#f472b6',
+  },
 ];
 
 export function getHeroPalette(slot: number): HeroColorPalette {

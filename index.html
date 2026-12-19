@@ -93,6 +93,19 @@
             </div>
           </div>
 
+          <!-- Live Social Shard Bar (24P Open Megacity) -->
+          <div id="shard-status-bar" class="shard-status-bar" aria-live="polite">
+            <span id="shard-name-badge" class="shard-name-badge">SHARD ALPHA</span>
+            <span id="shard-count-badge" class="shard-count-badge">1/24</span>
+            <span id="shard-ping-badge" class="shard-ping-badge">--ms</span>
+            <button id="btn-shard-pvp-flag" class="shard-mini-btn" type="button" title="Toggle Opt-In PvP Outside Central Plaza">
+              SAFE
+            </button>
+            <button id="btn-shard-leave" class="shard-mini-btn is-leave" type="button">
+              LEAVE
+            </button>
+          </div>
+
           <!-- Live 2-4 Player PvP Roster & Scoreboard -->
           <div id="pvp-roster-card" class="pvp-roster-card" aria-live="polite">
             <div class="pvp-roster-head">
@@ -115,6 +128,7 @@
 
         <div class="hud-actions">
           <button id="btn-account" class="hud-pill-btn hud-account-btn" type="button">SIGN IN</button>
+          <button id="btn-social-shard" class="hud-pill-btn hud-social-btn" type="button">SOCIAL 24P</button>
           <button id="btn-pvp" class="hud-pill-btn hud-pvp-btn" type="button">PVP 2-4P</button>
           <button id="btn-mode" class="hud-pill-btn" type="button">START 2M BLITZ</button>
           <button id="btn-new-city" class="hud-pill-btn" type="button">NEW CITY</button>
@@ -592,15 +606,24 @@
             <p class="welcome-subtitle">2120 SKYLINE SUPERHERO CITY-SMASHER</p>
           </div>
 
-          <div class="welcome-modes" role="radiogroup" aria-label="Game Mode">
+          <div class="welcome-modes welcome-modes-4" role="radiogroup" aria-label="Game Mode">
+            <button
+              id="welcome-mode-social"
+              class="welcome-mode-btn active"
+              type="button"
+              data-mode="social"
+            >
+              <span class="wmode-name">SOCIAL WORLD</span>
+              <span class="wmode-desc">24P shared megacity</span>
+            </button>
             <button
               id="welcome-mode-sandbox"
-              class="welcome-mode-btn active"
+              class="welcome-mode-btn"
               type="button"
               data-mode="sandbox"
             >
-              <span class="wmode-name">FREE ROAM</span>
-              <span class="wmode-desc">Endless city carnage</span>
+              <span class="wmode-name">SOLO ROAM</span>
+              <span class="wmode-desc">5-district sandbox</span>
             </button>
             <button
               id="welcome-mode-blitz"

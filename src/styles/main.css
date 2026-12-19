@@ -2552,3 +2552,88 @@ body {
     width: 100%;
   }
 }
+
+/* ==========================================================================
+   Phase 2: 24-Player Social Shard HUD & Greeting Grid
+   ========================================================================== */
+.welcome-modes-4 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.hud-social-btn {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.3), rgba(56, 249, 255, 0.24));
+  border-color: rgba(52, 211, 153, 0.65);
+  color: #a7f3d0;
+}
+
+.hud-social-btn.in-shard {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.52), rgba(14, 165, 233, 0.42));
+  border-color: #34d399;
+  color: #ffffff;
+}
+
+.shard-status-bar {
+  display: none;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 12px;
+  background: rgba(9, 17, 34, 0.88);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+  flex-wrap: wrap;
+}
+
+.shard-status-bar.visible {
+  display: inline-flex;
+}
+
+.shard-name-badge {
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #6ee7b7;
+}
+
+.shard-count-badge {
+  font-size: 9px;
+  font-weight: 900;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 249, 255, 0.16);
+  color: #7dd3fc;
+}
+
+.shard-ping-badge {
+  font-size: 9px;
+  font-weight: 800;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.shard-mini-btn {
+  padding: 2px 7px;
+  border-radius: 8px;
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+  font-family: inherit;
+  font-size: 8px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+}
+
+.shard-mini-btn.is-pvp {
+  border-color: rgba(255, 94, 58, 0.75);
+  background: rgba(239, 68, 68, 0.28);
+  color: #fca5a5;
+}
+
+.shard-mini-btn.is-leave {
+  border-color: rgba(148, 163, 184, 0.4);
+  background: rgba(30, 41, 59, 0.65);
+  color: #cbd5e1;
+}

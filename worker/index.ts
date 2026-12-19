@@ -13,6 +13,13 @@ import {
   type PlayerCareerStats,
 } from '../src/shared/missionsAndAchievements';
 
+import {
+  PUBLIC_SHARD_IDS,
+  SHARD_MAX_PLAYERS,
+  SocialShardDO,
+} from './SocialShardDO';
+export { SocialShardDO };
+
 interface DomDurableObjectNamespace {
   idFromName(name: string): unknown;
   get(id: unknown): { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
@@ -22,6 +29,7 @@ export interface Env {
   ASSETS: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
   DB: D1Database;
   PVP_ROOMS?: DomDurableObjectNamespace;
+  SOCIAL_SHARDS?: DomDurableObjectNamespace;
   LEADERBOARD_KV?: KVNamespace;
 }
 
@@ -1896,6 +1904,58 @@ export default {
       try {
         if (pathname === '/api/health' && request.method === 'GET') {
           return jsonResponse({ ok: true, timestamp: Date.now() });
+        }
+
+        // Public Social Shard directory: GET /api/shards
+        if (pathname === '/api/shards' && request.method === 'GET') {
+          if (!env.SOCIAL_SHARDS) {
+            return jsonResponse({ shards: [] });
+          }
+          const shards = await Promise.all(
+            PUBLIC_SHARD_IDS.map(async (shardId) => {
+              try {
+                const id = env.SOCIAL_SHARDS!.idFromName(shardId);
+                const stub = env.SOCIAL_SHARDS!.get(id);
+                const res = await stub.fetch(
+                  `https://shard.internal/status?shard=${encodeURIComponent(shardId)}`
+                );
+                if (res.ok) {
+                  return (await res.json()) as Record<string, unknown>;
+                }
+              } catch {
+                // fallback
+              }
+              return {
+                shardId,
+                worldSeed: 0x534d4153,
+                players: 0,
+                maxPlayers: SHARD_MAX_PLAYERS,
+                trackedDestroyedCells: 0,
+              };
+            })
+          );
+          return jsonResponse({ shards });
+        }
+
+        // Social Shard WebSocket: /api/shard/:id/ws
+        if (pathname.startsWith('/api/shard/') && pathname.endsWith('/ws')) {
+          if (!env.SOCIAL_SHARDS) {
+            return jsonResponse({ error: 'Social shards unavailable' }, 503);
+          }
+          const middle = pathname.slice('/api/shard/'.length, -'/ws'.length);
+          const cleanShard = decodeURIComponent(middle)
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9-]/g, '')
+            .slice(0, 20);
+          if (cleanShard.length < 2) {
+            return jsonResponse({ error: 'Invalid shard id' }, 400);
+          }
+          const id = env.SOCIAL_SHARDS.idFromName(cleanShard);
+          const stub = env.SOCIAL_SHARDS.get(id);
+          const doUrl = new URL(request.url);
+          doUrl.searchParams.set('shard', cleanShard);
+          return stub.fetch(new Request(doUrl.toString(), request));
         }
 
         // Real-time WebSocket room relay via Cloudflare Durable Object: /api/room/:code/ws
