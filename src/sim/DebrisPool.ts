@@ -298,7 +298,7 @@ export class DebrisPool {
     }
   }
 
-  step(dt: number): void {
+  step(dt: number, platformHalfExtent = PLATFORM_HALF_EXTENT): void {
     if (this.activeCount === 0) return;
 
     for (let i = 0; i < this.capacity; i++) {
@@ -331,7 +331,7 @@ export class DebrisPool {
 
       const vKind = this.visualKind[i];
       const overPlatform =
-        Math.abs(this.posX[i]) <= PLATFORM_HALF_EXTENT && Math.abs(this.posZ[i]) <= PLATFORM_HALF_EXTENT;
+        Math.abs(this.posX[i]) <= platformHalfExtent && Math.abs(this.posZ[i]) <= platformHalfExtent;
       const floorY = !overPlatform
         ? -1e6
         : vKind === DebrisVisualKind.CarBody

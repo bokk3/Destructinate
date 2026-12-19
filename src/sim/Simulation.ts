@@ -1,6 +1,8 @@
 import {
   ARENA_HALF_EXTENT,
   BLITZ_DURATION_SECONDS,
+  BLOCK_PITCH,
+  CITY_GRID_RADIUS,
   FIXED_DT,
   GRAVITY,
   SIDEWALK_HEIGHT,
@@ -33,6 +35,13 @@ import { PVP_SPAWN_POINTS } from '../shared/heroPalettes';
 import { CellKind, DebrisVisualKind, type CellKindValue } from './CityTypes';
 import { CityWorld } from './CityWorld';
 import { DebrisPool } from './DebrisPool';
+import {
+  ACTIVE_WINDOW_RADIUS,
+  DISTRICTS,
+  MEGACITY_BLOCK_RADIUS,
+  worldToBlockCoord,
+  type DistrictId,
+} from './DistrictBiomes';
 import { TrafficSystem, type TrafficHitResult } from './TrafficSystem';
 import { Mulberry32 } from './prng';
 import {
@@ -88,7 +97,13 @@ function isPropSmashable(
 export class Simulation {
   readonly state: SimWorldState;
   readonly rng: Mulberry32;
-  readonly city: CityWorld;
+  readonly largeWorld: boolean;
+  readonly worldBlockRadius: number;
+  readonly worldHalfExtent: number;
+  readonly platformHalfExtent: number;
+  city: CityWorld;
+  cityRevision = 0;
+  readonly persistedDestroyed = new Map<string, Set<number>>();
   readonly debris: DebrisPool;
   readonly traffic: TrafficSystem;
   readonly events: DestructionEvent[] = [];
@@ -143,10 +158,30 @@ export class Simulation {
   private gripExhaustTimer = 0;
   private readonly lastKickNormal: Vec3Tuple = [0, 0, 0];
 
-  constructor(worldSeed: number, actorId = 'hero-local', mode: RunMode = 'blitz') {
+  constructor(
+    worldSeed: number,
+    actorId = 'hero-local',
+    mode: RunMode = 'blitz',
+    largeWorld = mode === 'sandbox'
+  ) {
     const seed = worldSeed >>> 0;
     this.rng = new Mulberry32(seed);
-    this.city = new CityWorld(seed);
+    this.largeWorld = largeWorld;
+    this.worldBlockRadius = largeWorld ? MEGACITY_BLOCK_RADIUS : CITY_GRID_RADIUS;
+    this.worldHalfExtent = largeWorld
+      ? this.worldBlockRadius * BLOCK_PITCH + 24
+      : ARENA_HALF_EXTENT;
+    this.platformHalfExtent = largeWorld
+      ? this.worldHalfExtent + 14
+      : PLATFORM_HALF_EXTENT;
+    this.city = new CityWorld(
+      seed,
+      0,
+      0,
+      ACTIVE_WINDOW_RADIUS,
+      this.worldBlockRadius,
+      this.persistedDestroyed
+    );
     this.debris = new DebrisPool();
     this.traffic = new TrafficSystem(this.rng.fork(0x74726166));
 
@@ -412,7 +447,11 @@ export class Simulation {
       this.updateNearestBuildingStatus();
     }
 
-    this.debris.step(FIXED_DT);
+    this.debris.step(FIXED_DT, this.platformHalfExtent);
+
+    if (this.largeWorld && this.state.tick % 10 === 0) {
+      this.checkChunkStreaming();
+    }
 
     if (this.state.mode === 'blitz' && !this.state.runFinished && !pauseBlitzTimer) {
       this.state.timeRemaining = Math.max(0, this.state.timeRemaining - FIXED_DT);
@@ -429,6 +468,78 @@ export class Simulation {
     }
 
     this.state.tick += 1;
+  }
+
+  private checkChunkStreaming(): void {
+    const p = this.state.player;
+    const maxCenter = Math.max(0, this.worldBlockRadius - ACTIVE_WINDOW_RADIUS);
+    const curGx = Math.max(-maxCenter, Math.min(maxCenter, worldToBlockCoord(p.pos[0])));
+    const curGz = Math.max(-maxCenter, Math.min(maxCenter, worldToBlockCoord(p.pos[2])));
+    if (
+      Math.abs(curGx - this.city.centerGx) >= 2 ||
+      Math.abs(curGz - this.city.centerGz) >= 2
+    ) {
+      this.streamCityTo(curGx, curGz);
+    }
+  }
+
+  private streamCityTo(targetGx: number, targetGz: number): void {
+    this.city.saveDestroyedToMap(this.persistedDestroyed);
+    this.city = new CityWorld(
+      this.state.seed,
+      targetGx,
+      targetGz,
+      ACTIVE_WINDOW_RADIUS,
+      this.worldBlockRadius,
+      this.persistedDestroyed
+    );
+    this.cityRevision += 1;
+    const bountyA = this.pickNewBountyBuilding(-1);
+    const bountyB = this.pickNewBountyBuilding(bountyA);
+    this.state.bountyBuildings = [bountyA, bountyB];
+    this.state.nearestBuildingId = -1;
+    this.state.nearestBuildingIntegrity = 1;
+  }
+
+  warpToDistrict(districtId: DistrictId): void {
+    const dist = DISTRICTS[districtId];
+    const [gx, gz] = dist.warpBlock;
+    const clampedGx = Math.max(-this.worldBlockRadius, Math.min(this.worldBlockRadius, gx));
+    const clampedGz = Math.max(-this.worldBlockRadius, Math.min(this.worldBlockRadius, gz));
+    const wx = clampedGx * BLOCK_PITCH;
+    const wz = clampedGz * BLOCK_PITCH + (clampedGx === 0 && clampedGz === 0 ? 5.5 : 14.5);
+
+    if (this.largeWorld) {
+      const maxCenter = Math.max(0, this.worldBlockRadius - ACTIVE_WINDOW_RADIUS);
+      const cx = Math.max(-maxCenter, Math.min(maxCenter, clampedGx));
+      const cz = Math.max(-maxCenter, Math.min(maxCenter, clampedGz));
+      if (cx !== this.city.centerGx || cz !== this.city.centerGz) {
+        this.streamCityTo(cx, cz);
+      }
+    }
+
+    const p = this.state.player;
+    const groundY = this.getGroundHeightAt(wx, wz, 60);
+    p.pos[0] = wx;
+    p.pos[1] = Math.max(groundY + 1.5, 4.0);
+    p.pos[2] = wz;
+    p.prevPos[0] = wx;
+    p.prevPos[1] = p.pos[1];
+    p.prevPos[2] = wz;
+    p.vel[0] = 0;
+    p.vel[1] = 8;
+    p.vel[2] = 0;
+    p.isSlamming = false;
+    p.dashTimer = 0;
+    p.jumpsUsed = 0;
+    p.airDashesLeft = p.maxAirDashes;
+    this.actionEvents.push({
+      type: 'super_jump',
+      tick: this.state.tick,
+      actorId: p.actorId,
+      pos: [wx, p.pos[1], wz],
+      power: 1.0,
+    });
   }
 
   private checkBountyCollapses(): void {
@@ -1868,7 +1979,8 @@ export class Simulation {
     p.pos[2] += p.vel[2] * FIXED_DT;
 
     const overPlatform =
-      Math.abs(p.pos[0]) <= PLATFORM_HALF_EXTENT && Math.abs(p.pos[2]) <= PLATFORM_HALF_EXTENT;
+      Math.abs(p.pos[0]) <= this.platformHalfExtent &&
+      Math.abs(p.pos[2]) <= this.platformHalfExtent;
     let floorY = overPlatform ? 0 : -1e6;
     const slabs = this.city.sidewalks;
     for (let i = 0; i < slabs.length; i++) {
@@ -2147,19 +2259,20 @@ export class Simulation {
       });
     }
 
-    if (p.pos[0] > (ARENA_HALF_EXTENT + EDGE_WALK_MARGIN)) {
-      p.pos[0] = (ARENA_HALF_EXTENT + EDGE_WALK_MARGIN);
+    const walkLimit = this.worldHalfExtent + EDGE_WALK_MARGIN;
+    if (p.pos[0] > walkLimit) {
+      p.pos[0] = walkLimit;
       p.vel[0] = 0;
-    } else if (p.pos[0] < -(ARENA_HALF_EXTENT + EDGE_WALK_MARGIN)) {
-      p.pos[0] = -(ARENA_HALF_EXTENT + EDGE_WALK_MARGIN);
+    } else if (p.pos[0] < -walkLimit) {
+      p.pos[0] = -walkLimit;
       p.vel[0] = 0;
     }
 
-    if (p.pos[2] > (ARENA_HALF_EXTENT + EDGE_WALK_MARGIN)) {
-      p.pos[2] = (ARENA_HALF_EXTENT + EDGE_WALK_MARGIN);
+    if (p.pos[2] > walkLimit) {
+      p.pos[2] = walkLimit;
       p.vel[2] = 0;
-    } else if (p.pos[2] < -(ARENA_HALF_EXTENT + EDGE_WALK_MARGIN)) {
-      p.pos[2] = -(ARENA_HALF_EXTENT + EDGE_WALK_MARGIN);
+    } else if (p.pos[2] < -walkLimit) {
+      p.pos[2] = -walkLimit;
       p.vel[2] = 0;
     }
   }

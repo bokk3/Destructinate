@@ -321,7 +321,7 @@ function main(): void {
         pendingRemoteDestructionEvents.length = 0;
         transport.dispose();
         transport = new LocalLoopbackTransport(currentSeed, 'hero-local');
-        sim = new Simulation(transport.worldSeed, transport.localActorId, 'sandbox');
+        sim = new Simulation(transport.worldSeed, transport.localActorId, 'sandbox', false);
         sim.city.applyDestroyedCellIds(msg.destroyedCellIds);
         sim.spawnLocalAtSlot(msg.assignedSlot, true);
         syncCareerIntoSim(true);
@@ -552,7 +552,7 @@ function main(): void {
         pendingRemoteDestructionEvents.length = 0;
         transport.dispose();
         transport = new LocalLoopbackTransport(currentSeed, 'hero-local');
-        sim = new Simulation(transport.worldSeed, transport.localActorId, 'sandbox');
+        sim = new Simulation(transport.worldSeed, transport.localActorId, 'sandbox', false);
         sim.spawnLocalAtSlot(pvp.assignedSlot, true);
         syncCareerIntoSim(true);
         wasLocalKo = false;
@@ -580,9 +580,8 @@ function main(): void {
           return;
         }
         if (sim.state.mode === 'blitz') {
-          sim.setMode('sandbox');
-          syncCareerIntoSim(true);
-          hud.showPublicToast('SWITCHED TO FREE ROAM SANDBOX');
+          startNewRun('sandbox', makeFreshSeed());
+          hud.showPublicToast('MEGACITY FREE ROAM — PRESS M FOR MAP');
         } else {
           startNewRun('blitz', makeFreshSeed());
           hud.showPublicToast('2-MINUTE BLITZ STARTED — GO!');

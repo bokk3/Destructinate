@@ -73,9 +73,22 @@ export interface CellBlueprint {
   xpValue: number;
 }
 
+export interface BlockCellRange {
+  key: string;
+  gx: number;
+  gz: number;
+  startCell: number;
+  endCell: number;
+}
+
 export interface GeneratedCityData {
   sidewalks: SidewalkSlab[];
   roadMarkings: RoadMarking[];
   buildings: BuildingBlueprint[];
   cells: CellBlueprint[];
+  blockRanges: BlockCellRange[];
+  minGx: number;
+  maxGx: number;
+  minGz: number;
+  maxGz: number;
 }

@@ -250,16 +250,22 @@ export class CityRenderer {
     }
 
     // Initialize all cell transforms and instance colors
-    TMP_VEC3_B.set(1, 1, 1);
     for (let i = 0; i < city.cellCount; i++) {
       const k = city.kind[i] as CellKindValue;
       const mesh = this.cellMeshes[k];
       if (!mesh) continue;
 
       const slot = city.renderSlot[i];
-      TMP_VEC3_A.set(city.cx[i], city.cy[i], city.cz[i]);
-      TMP_EULER.set(0, city.rotY[i], 0);
-      TMP_QUAT.setFromEuler(TMP_EULER);
+      if (city.damageState[i] === CellDamageState.Shattered) {
+        TMP_VEC3_A.set(0, -1000, 0);
+        TMP_QUAT.identity();
+        TMP_VEC3_B.set(0, 0, 0);
+      } else {
+        TMP_VEC3_A.set(city.cx[i], city.cy[i], city.cz[i]);
+        TMP_EULER.set(0, city.rotY[i], 0);
+        TMP_QUAT.setFromEuler(TMP_EULER);
+        TMP_VEC3_B.set(1, 1, 1);
+      }
       TMP_MAT4.compose(TMP_VEC3_A, TMP_QUAT, TMP_VEC3_B);
       mesh.setMatrixAt(slot, TMP_MAT4);
 

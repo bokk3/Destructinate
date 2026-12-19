@@ -75,9 +75,16 @@
             <div id="hud-buildings" class="hud-sub-stat">0 COLLAPSED</div>
           </div>
 
-          <!-- Tactical City Radar & Building Integrity -->
+          <!-- Tactical City Radar & District Badge -->
           <div class="radar-row">
-            <canvas id="city-radar" width="96" height="96" aria-label="City Radar"></canvas>
+            <div class="radar-wrap">
+              <canvas id="city-radar" width="96" height="96" aria-label="City Radar"></canvas>
+              <button id="btn-world-map" class="hud-district-pill" type="button" title="Open Megacity Map (M)">
+                <span id="hud-district-dot" class="hud-district-dot"></span>
+                <span id="hud-district-name">SKY-PLAZA</span>
+                <span class="hud-map-key">MAP</span>
+              </button>
+            </div>
             <div id="integrity-box" class="integrity-box">
               <div id="integrity-text" class="integrity-text">TOWER 100%</div>
               <div class="integrity-track">
@@ -557,6 +564,23 @@
 
       <div id="controls-hint">
         WASD: Sprint · Space (x4): Quad Jump (Hold=Boost) · Shift/E: 3D Air Dash (x2) · Click: Punch · R-Click/C: Slam · Scroll: Zoom
+      </div>
+
+      <!-- Megacity World Map & Fast-Travel Modal -->
+      <div id="world-map-modal" role="dialog" aria-modal="true" aria-label="Megacity World Map">
+        <div class="modal-header">
+          <div class="wmap-title-block">
+            <div class="wmap-title">2120 MEGACITY MAP</div>
+            <div id="wmap-subtitle" class="wmap-subtitle">756m × 756m · 5 DISTRICTS · CLICK TO FAST-TRAVEL</div>
+          </div>
+          <button id="btn-close-world-map" class="modal-close-btn" type="button" aria-label="Close Map">
+            ✕
+          </button>
+        </div>
+        <div class="wmap-body allow-touch-scroll">
+          <canvas id="world-map-canvas" width="240" height="240" aria-label="Megacity District Map"></canvas>
+          <div id="wmap-district-list" class="wmap-district-list"></div>
+        </div>
       </div>
 
       <!-- Greeting / Title Menu Screen -->

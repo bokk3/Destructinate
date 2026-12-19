@@ -6,6 +6,7 @@ import type { Simulation } from '../sim/Simulation';
 import type { DestructionEvent, HeroActionEvent } from '../sim/protocol';
 import { CityRenderer } from './CityRenderer';
 import { DestructionVfx } from './DestructionVfx';
+import { DistrictLodRenderer } from './DistrictLodRenderer';
 import { HeroModel } from './HeroModel';
 import { MovementVfx } from './MovementVfx';
 import { createCityTextureSet, type CityTextureSet } from './ProceduralTextures';
@@ -134,6 +135,8 @@ export class GameRenderer {
   private cityRenderer: CityRenderer;
   private readonly movementVfx: MovementVfx;
   private readonly destructionVfx: DestructionVfx;
+  private districtLodRenderer: DistrictLodRenderer | null = null;
+  private syncedCityRevision = -1;
   private readonly heroModel: HeroModel;
   private readonly remoteHeroes: HeroModel[];
   private readonly remoteShadows: THREE.Mesh[];
@@ -188,10 +191,9 @@ export class GameRenderer {
     this.renderer.shadowMap.enabled = false;
 
     this.scene = new THREE.Scene();
-    // Distant-only linear fog keeps foreground 0..115m razor-sharp with zero contrast washout
-    this.scene.fog = new THREE.Fog(0x4a3f8a, 70, 330);
+    this.scene.fog = new THREE.Fog(0x4a3f8a, sim.largeWorld ? 140 : 70, sim.largeWorld ? 640 : 330);
 
-    this.camera = new THREE.PerspectiveCamera(BASE_FOV, initW / initH, 0.2, 750);
+    this.camera = new THREE.PerspectiveCamera(BASE_FOV, initW / initH, 0.2, 1250);
     this.camera.position.set(0, 8.5, 14.5);
 
     // Crisp 3-Light Golden-Hour + Cool-Cyan Rim Superhero Lighting Rig
@@ -207,7 +209,7 @@ export class GameRenderer {
     this.scene.add(cyanRim);
 
     this.skyDome = new THREE.Mesh(
-      new THREE.SphereGeometry(480, 32, 20),
+      new THREE.SphereGeometry(950, 32, 20),
       new THREE.ShaderMaterial({
         vertexShader: SKY_VERTEX_SHADER,
         fragmentShader: SKY_FRAGMENT_SHADER,
@@ -242,6 +244,8 @@ export class GameRenderer {
 
     this.cityRenderer = new CityRenderer(sim.city, this.textures);
     this.scene.add(this.cityRenderer.group);
+    this.syncedCityRevision = sim.cityRevision;
+    this.syncWorldScaleAndLod(sim);
 
     this.movementVfx = new MovementVfx();
     this.destructionVfx = new DestructionVfx();
@@ -633,6 +637,21 @@ export class GameRenderer {
     }
     this.queuedRemoteEvents.length = 0;
 
+    // Seamless chunk-window swap when roaming across the large megacity
+    if (sim.cityRevision !== this.syncedCityRevision) {
+      this.syncedCityRevision = sim.cityRevision;
+      this.scene.remove(this.cityRenderer.group);
+      this.cityRenderer.dispose();
+      this.cityRenderer = new CityRenderer(sim.city, this.textures);
+      this.scene.add(this.cityRenderer.group);
+      this.districtLodRenderer?.updateActiveWindow(
+        sim.city.minGx,
+        sim.city.maxGx,
+        sim.city.minGz,
+        sim.city.maxGz
+      );
+    }
+
     this.cityRenderer.sync(sim.city, sim.debris, sim.traffic);
     this.accumulateTraumaFromEvents(sim, destructionEvents, this.combinedActionEvents);
 
@@ -806,11 +825,43 @@ export class GameRenderer {
     return this.renderer.info.render.calls;
   }
 
+  private syncWorldScaleAndLod(sim: Simulation): void {
+    const scale = sim.platformHalfExtent / PLATFORM_HALF_EXTENT;
+    this.ground.scale.set(scale, scale, 1);
+    this.envGroup.scale.set(scale, 1, scale);
+    this.scene.fog = new THREE.Fog(
+      0x4a3f8a,
+      sim.largeWorld ? 140 : 70,
+      sim.largeWorld ? 640 : 330
+    );
+
+    if (this.districtLodRenderer) {
+      this.scene.remove(this.districtLodRenderer.group);
+      this.districtLodRenderer.dispose();
+      this.districtLodRenderer = null;
+    }
+    if (sim.largeWorld) {
+      this.districtLodRenderer = new DistrictLodRenderer(
+        sim.state.seed,
+        sim.worldBlockRadius
+      );
+      this.districtLodRenderer.updateActiveWindow(
+        sim.city.minGx,
+        sim.city.maxGx,
+        sim.city.minGz,
+        sim.city.maxGz
+      );
+      this.scene.add(this.districtLodRenderer.group);
+    }
+  }
+
   resetCity(sim: Simulation): void {
     this.scene.remove(this.cityRenderer.group);
     this.cityRenderer.dispose();
     this.cityRenderer = new CityRenderer(sim.city, this.textures);
     this.scene.add(this.cityRenderer.group);
+    this.syncedCityRevision = sim.cityRevision;
+    this.syncWorldScaleAndLod(sim);
     this.camera.position.set(0, 8.5, 14.5);
     this.trauma = 0;
     this.currentFov = BASE_FOV;
@@ -819,6 +870,9 @@ export class GameRenderer {
   }
 
   dispose(): void {
+    if (this.districtLodRenderer) {
+      this.districtLodRenderer.dispose();
+    }
     this.heroModel.dispose();
     for (let i = 0; i < this.remoteHeroes.length; i++) {
       this.remoteHeroes[i].dispose();

@@ -3,6 +3,7 @@ import { generateCity } from './CityGenerator';
 import {
   CELL_KIND_COUNT,
   CellKind,
+  type BlockCellRange,
   type BuildingBlueprint,
   type CellKindValue,
   type RoadMarking,
@@ -14,10 +15,6 @@ import type { DamageType, DestructionEvent, HeroActionEvent } from './protocol';
 import { CellDamageState, type Vec3Tuple } from './types';
 
 const HASH_BUCKET_SIZE = 2.5;
-const HASH_WORLD_MIN = -(CITY_GRID_RADIUS + 0.5) * BLOCK_PITCH - 14; // -104
-const HASH_WORLD_MAX = (CITY_GRID_RADIUS + 0.5) * BLOCK_PITCH + 14;  // +104
-const HASH_GRID_DIM = Math.ceil((HASH_WORLD_MAX - HASH_WORLD_MIN) / HASH_BUCKET_SIZE); // 84
-const HASH_BUCKET_COUNT = HASH_GRID_DIM * HASH_GRID_DIM;
 
 function getLoadBearingWeight(kind: CellKindValue): number {
   if (kind === CellKind.Pillar) return 2;
@@ -27,10 +24,22 @@ function getLoadBearingWeight(kind: CellKindValue): number {
 
 export class CityWorld {
   readonly seed: number;
+  readonly centerGx: number;
+  readonly centerGz: number;
+  readonly minGx: number;
+  readonly maxGx: number;
+  readonly minGz: number;
+  readonly maxGz: number;
+  readonly blockRanges: readonly BlockCellRange[];
   readonly sidewalks: readonly SidewalkSlab[];
   readonly roadMarkings: readonly RoadMarking[];
   readonly buildings: readonly BuildingBlueprint[];
   readonly cellCount: number;
+
+  private readonly hashMinX: number;
+  private readonly hashMinZ: number;
+  private readonly hashGridDimX: number;
+  private readonly hashGridDimZ: number;
 
   // SoA cell buffers
   readonly kind: Uint8Array;
@@ -94,12 +103,42 @@ export class CityWorld {
   shatteredCount = 0;
   collapsedBuildingsCount = 0;
 
-  constructor(worldSeed: number) {
+  constructor(
+    worldSeed: number,
+    centerGx = 0,
+    centerGz = 0,
+    windowRadius = CITY_GRID_RADIUS,
+    maxWorldRadius = CITY_GRID_RADIUS,
+    persistedDestroyed?: ReadonlyMap<string, ReadonlySet<number>>
+  ) {
     this.seed = worldSeed >>> 0;
-    const generated = generateCity(this.seed);
+    this.centerGx = centerGx;
+    this.centerGz = centerGz;
+    const generated = generateCity(
+      this.seed,
+      centerGx,
+      centerGz,
+      windowRadius,
+      maxWorldRadius
+    );
+    this.minGx = generated.minGx;
+    this.maxGx = generated.maxGx;
+    this.minGz = generated.minGz;
+    this.maxGz = generated.maxGz;
+    this.blockRanges = generated.blockRanges;
     this.sidewalks = generated.sidewalks;
     this.roadMarkings = generated.roadMarkings;
     this.buildings = generated.buildings;
+
+    const hashMinX = (this.minGx - 0.5) * BLOCK_PITCH - 14;
+    const hashMaxX = (this.maxGx + 0.5) * BLOCK_PITCH + 14;
+    const hashMinZ = (this.minGz - 0.5) * BLOCK_PITCH - 14;
+    const hashMaxZ = (this.maxGz + 0.5) * BLOCK_PITCH + 14;
+    this.hashMinX = hashMinX;
+    this.hashMinZ = hashMinZ;
+    this.hashGridDimX = Math.max(1, Math.ceil((hashMaxX - hashMinX) / HASH_BUCKET_SIZE));
+    this.hashGridDimZ = Math.max(1, Math.ceil((hashMaxZ - hashMinZ) / HASH_BUCKET_SIZE));
+    const hashBucketCount = this.hashGridDimX * this.hashGridDimZ;
 
     const n = generated.cells.length;
     this.cellCount = n;
@@ -221,44 +260,95 @@ export class CityWorld {
     }
 
     // Build static 2D CSR spatial hash
-    const bucketCounts = new Int32Array(HASH_BUCKET_COUNT);
+    const bucketCounts = new Int32Array(hashBucketCount);
     for (let i = 0; i < n; i++) {
-      const minBx = this.toBucketCoord(this.cx[i] - this.hx[i]);
-      const maxBx = this.toBucketCoord(this.cx[i] + this.hx[i]);
-      const minBz = this.toBucketCoord(this.cz[i] - this.hz[i]);
-      const maxBz = this.toBucketCoord(this.cz[i] + this.hz[i]);
+      const minBx = this.toBucketX(this.cx[i] - this.hx[i]);
+      const maxBx = this.toBucketX(this.cx[i] + this.hx[i]);
+      const minBz = this.toBucketZ(this.cz[i] - this.hz[i]);
+      const maxBz = this.toBucketZ(this.cz[i] + this.hz[i]);
       for (let bx = minBx; bx <= maxBx; bx++) {
         for (let bz = minBz; bz <= maxBz; bz++) {
-          bucketCounts[bx * HASH_GRID_DIM + bz] += 1;
+          bucketCounts[bx * this.hashGridDimZ + bz] += 1;
         }
       }
     }
 
-    this.bucketOffsets = new Int32Array(HASH_BUCKET_COUNT + 1);
-    for (let b = 0; b < HASH_BUCKET_COUNT; b++) {
+    this.bucketOffsets = new Int32Array(hashBucketCount + 1);
+    for (let b = 0; b < hashBucketCount; b++) {
       this.bucketOffsets[b + 1] = this.bucketOffsets[b] + bucketCounts[b];
     }
 
-    this.bucketCells = new Int32Array(this.bucketOffsets[HASH_BUCKET_COUNT]);
+    this.bucketCells = new Int32Array(this.bucketOffsets[hashBucketCount]);
     const bucketCursor = new Int32Array(this.bucketOffsets);
     for (let i = 0; i < n; i++) {
-      const minBx = this.toBucketCoord(this.cx[i] - this.hx[i]);
-      const maxBx = this.toBucketCoord(this.cx[i] + this.hx[i]);
-      const minBz = this.toBucketCoord(this.cz[i] - this.hz[i]);
-      const maxBz = this.toBucketCoord(this.cz[i] + this.hz[i]);
+      const minBx = this.toBucketX(this.cx[i] - this.hx[i]);
+      const maxBx = this.toBucketX(this.cx[i] + this.hx[i]);
+      const minBz = this.toBucketZ(this.cz[i] - this.hz[i]);
+      const maxBz = this.toBucketZ(this.cz[i] + this.hz[i]);
       for (let bx = minBx; bx <= maxBx; bx++) {
         for (let bz = minBz; bz <= maxBz; bz++) {
-          const bIdx = bx * HASH_GRID_DIM + bz;
+          const bIdx = bx * this.hashGridDimZ + bz;
           this.bucketCells[bucketCursor[bIdx]++] = i;
+        }
+      }
+    }
+
+    // Re-apply previously destroyed cells for any blocks revisiting this sector
+    if (persistedDestroyed && persistedDestroyed.size > 0) {
+      for (let r = 0; r < this.blockRanges.length; r++) {
+        const range = this.blockRanges[r];
+        const saved = persistedDestroyed.get(range.key);
+        if (!saved || saved.size === 0) continue;
+        saved.forEach((localIdx) => {
+          const cid = range.startCell + localIdx;
+          if (cid < range.startCell || cid >= range.endCell) return;
+          if (this.damageState[cid] === CellDamageState.Shattered) return;
+          this.damageState[cid] = CellDamageState.Shattered;
+          this.hp[cid] = 0;
+          this.shatteredCount += 1;
+          const b = this.buildingId[cid];
+          if (b >= 0) {
+            const weight = getLoadBearingWeight(this.kind[cid] as CellKindValue);
+            if (weight > 0) {
+              const fSlot = this.buildingFloorOffset[b] + this.floor[cid];
+              this.floorRemainingSupport[fSlot] = Math.max(
+                0,
+                this.floorRemainingSupport[fSlot] - weight
+              );
+            }
+          }
+        });
+      }
+    }
+  }
+
+  saveDestroyedToMap(target: Map<string, Set<number>>): void {
+    for (let r = 0; r < this.blockRanges.length; r++) {
+      const range = this.blockRanges[r];
+      let set = target.get(range.key);
+      for (let cid = range.startCell; cid < range.endCell; cid++) {
+        if (this.damageState[cid] === CellDamageState.Shattered) {
+          if (!set) {
+            set = new Set<number>();
+            target.set(range.key, set);
+          }
+          set.add(cid - range.startCell);
         }
       }
     }
   }
 
-  private toBucketCoord(val: number): number {
-    const idx = Math.floor((val - HASH_WORLD_MIN) / HASH_BUCKET_SIZE);
+  private toBucketX(val: number): number {
+    const idx = Math.floor((val - this.hashMinX) / HASH_BUCKET_SIZE);
     if (idx < 0) return 0;
-    if (idx >= HASH_GRID_DIM) return HASH_GRID_DIM - 1;
+    if (idx >= this.hashGridDimX) return this.hashGridDimX - 1;
+    return idx;
+  }
+
+  private toBucketZ(val: number): number {
+    const idx = Math.floor((val - this.hashMinZ) / HASH_BUCKET_SIZE);
+    if (idx < 0) return 0;
+    if (idx >= this.hashGridDimZ) return this.hashGridDimZ - 1;
     return idx;
   }
 
@@ -294,17 +384,17 @@ export class CityWorld {
     }
     const stamp = this.currentStamp;
 
-    const minBx = this.toBucketCoord(minX);
-    const maxBx = this.toBucketCoord(maxX);
-    const minBz = this.toBucketCoord(minZ);
-    const maxBz = this.toBucketCoord(maxZ);
+    const minBx = this.toBucketX(minX);
+    const maxBx = this.toBucketX(maxX);
+    const minBz = this.toBucketZ(minZ);
+    const maxBz = this.toBucketZ(maxZ);
 
     let count = 0;
     const maxOut = outIds.length;
 
     for (let bx = minBx; bx <= maxBx; bx++) {
       for (let bz = minBz; bz <= maxBz; bz++) {
-        const bIdx = bx * HASH_GRID_DIM + bz;
+        const bIdx = bx * this.hashGridDimZ + bz;
         const start = this.bucketOffsets[bIdx];
         const end = this.bucketOffsets[bIdx + 1];
         for (let k = start; k < end; k++) {

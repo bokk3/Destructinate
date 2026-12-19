@@ -8,6 +8,7 @@ import {
 } from '../shared/constants';
 import {
   CellKind,
+  type BlockCellRange,
   type BuildingArchetype,
   type BuildingBlueprint,
   type CellBlueprint,
@@ -16,6 +17,7 @@ import {
   type RoadMarking,
   type SidewalkSlab,
 } from './CityTypes';
+import { getDistrictForBlock, type DistrictInfo } from './DistrictBiomes';
 import { Mulberry32, hashGridSeed } from './prng';
 
 const GLASS_PALETTE = [0x38bdf8, 0x22d3ee, 0x0ea5e9, 0x67e8f9];
@@ -60,17 +62,22 @@ function makeCell(
   };
 }
 
-function addCrosswalkAndRoadMarkings(markings: RoadMarking[]): void {
-  const halfGrid = CITY_GRID_RADIUS;
+function addCrosswalkAndRoadMarkings(
+  markings: RoadMarking[],
+  minGx: number,
+  maxGx: number,
+  minGz: number,
+  maxGz: number
+): void {
   const roadColor = 0xf8fafc;
   const centerDashColor = 0xfacc15;
-  const minRoadIdx = -halfGrid;
-  const maxRoadIdx = halfGrid - 1;
+  const maxRoadX = maxGx - 1;
+  const maxRoadZ = maxGz - 1;
 
   // Crosswalks at avenue intersections between blocks
-  for (let gx = minRoadIdx; gx <= maxRoadIdx; gx++) {
+  for (let gx = minGx; gx <= maxRoadX; gx++) {
     const roadX = gx * BLOCK_PITCH + BLOCK_PITCH * 0.5;
-    for (let gz = -halfGrid; gz <= halfGrid; gz++) {
+    for (let gz = minGz; gz <= maxGz; gz++) {
       const blockZ = gz * BLOCK_PITCH;
       const edgeNorth = blockZ - SIDEWALK_SIZE * 0.5 - 1.4;
       const edgeSouth = blockZ + SIDEWALK_SIZE * 0.5 + 1.4;
@@ -94,9 +101,9 @@ function addCrosswalkAndRoadMarkings(markings: RoadMarking[]): void {
     }
   }
 
-  for (let gz = minRoadIdx; gz <= maxRoadIdx; gz++) {
+  for (let gz = minGz; gz <= maxRoadZ; gz++) {
     const roadZ = gz * BLOCK_PITCH + BLOCK_PITCH * 0.5;
-    for (let gx = -halfGrid; gx <= halfGrid; gx++) {
+    for (let gx = minGx; gx <= maxGx; gx++) {
       const blockX = gx * BLOCK_PITCH;
       const edgeWest = blockX - SIDEWALK_SIZE * 0.5 - 1.4;
       const edgeEast = blockX + SIDEWALK_SIZE * 0.5 + 1.4;
@@ -121,9 +128,9 @@ function addCrosswalkAndRoadMarkings(markings: RoadMarking[]): void {
   }
 
   // Yellow dashed lane dividers along avenues
-  for (let gx = minRoadIdx; gx <= maxRoadIdx; gx++) {
+  for (let gx = minGx; gx <= maxRoadX; gx++) {
     const roadX = gx * BLOCK_PITCH + BLOCK_PITCH * 0.5;
-    for (let gz = -halfGrid; gz <= halfGrid; gz++) {
+    for (let gz = minGz; gz <= maxGz; gz++) {
       const baseZ = gz * BLOCK_PITCH;
       for (let d = -2; d <= 2; d++) {
         markings.push({
@@ -137,9 +144,9 @@ function addCrosswalkAndRoadMarkings(markings: RoadMarking[]): void {
     }
   }
 
-  for (let gz = minRoadIdx; gz <= maxRoadIdx; gz++) {
+  for (let gz = minGz; gz <= maxRoadZ; gz++) {
     const roadZ = gz * BLOCK_PITCH + BLOCK_PITCH * 0.5;
-    for (let gx = -halfGrid; gx <= halfGrid; gx++) {
+    for (let gx = minGx; gx <= maxGx; gx++) {
       const baseX = gx * BLOCK_PITCH;
       for (let d = -2; d <= 2; d++) {
         markings.push({
@@ -990,24 +997,110 @@ function addBlockStreetProps(
   }
 }
 
-export function generateCity(worldSeed: number): GeneratedCityData {
+function pickDistrictArchetype(district: DistrictInfo, rng: Mulberry32): BuildingArchetype {
+  const r = rng.next();
+  if (district.id === 'neon_core') {
+    return r < 0.7 ? 'glass_tower' : 'neon_midrise';
+  }
+  if (district.id === 'cyber_docks') {
+    return r < 0.55 ? 'neon_midrise' : 'terraced_apt';
+  }
+  if (district.id === 'sunset_terrace') {
+    return r < 0.65 ? 'terraced_apt' : 'neon_midrise';
+  }
+  if (district.id === 'sky_gardens') {
+    return r < 0.5 ? 'terraced_apt' : 'glass_tower';
+  }
+  const archetypes: BuildingArchetype[] = ['glass_tower', 'terraced_apt', 'neon_midrise'];
+  return archetypes[rng.nextInt(0, archetypes.length - 1)];
+}
+
+function addDistrictExtraProps(
+  blockCenterX: number,
+  blockCenterZ: number,
+  district: DistrictInfo,
+  cells: CellBlueprint[]
+): void {
+  const curbInset = SIDEWALK_SIZE * 0.5 - 1.25;
+  for (let g = 0; g < district.extraGenerators; g++) {
+    const side = g % 2 === 0 ? -1 : 1;
+    cells.push(
+      makeCell(
+        CellKind.Generator,
+        -1,
+        0,
+        0,
+        0,
+        blockCenterX + side * (curbInset - 0.5),
+        SIDEWALK_HEIGHT + 0.85,
+        blockCenterZ + (g - 0.5) * 4.2,
+        0.75,
+        0.85,
+        0.75,
+        0,
+        0xf59e0b,
+        1,
+        180
+      )
+    );
+  }
+  for (let t = 0; t < district.extraTrees; t++) {
+    const ang = (t / Math.max(1, district.extraTrees)) * Math.PI * 2 + 0.4;
+    cells.push(
+      makeCell(
+        CellKind.Tree,
+        -1,
+        0,
+        0,
+        0,
+        blockCenterX + Math.cos(ang) * (curbInset - 0.4),
+        SIDEWALK_HEIGHT + 2.1,
+        blockCenterZ + Math.sin(ang) * (curbInset - 0.4),
+        1.1,
+        2.1,
+        1.1,
+        0,
+        0x22c55e,
+        1,
+        45
+      )
+    );
+  }
+}
+
+export function generateCity(
+  worldSeed: number,
+  centerGx = 0,
+  centerGz = 0,
+  windowRadius = CITY_GRID_RADIUS,
+  maxWorldRadius = CITY_GRID_RADIUS
+): GeneratedCityData {
   const sidewalks: SidewalkSlab[] = [];
   const roadMarkings: RoadMarking[] = [];
   const buildings: BuildingBlueprint[] = [];
   const cells: CellBlueprint[] = [];
+  const blockRanges: BlockCellRange[] = [];
 
-  addCrosswalkAndRoadMarkings(roadMarkings);
+  const minGx = Math.max(-maxWorldRadius, centerGx - windowRadius);
+  const maxGx = Math.min(maxWorldRadius, centerGx + windowRadius);
+  const minGz = Math.max(-maxWorldRadius, centerGz - windowRadius);
+  const maxGz = Math.min(maxWorldRadius, centerGz + windowRadius);
+
+  addCrosswalkAndRoadMarkings(roadMarkings, minGx, maxGx, minGz, maxGz);
 
   let nextBuildingId = 0;
 
-  for (let gx = -CITY_GRID_RADIUS; gx <= CITY_GRID_RADIUS; gx++) {
-    for (let gz = -CITY_GRID_RADIUS; gz <= CITY_GRID_RADIUS; gz++) {
+  for (let gx = minGx; gx <= maxGx; gx++) {
+    for (let gz = minGz; gz <= maxGz; gz++) {
+      const startCell = cells.length;
       const blockRng = new Mulberry32(hashGridSeed(worldSeed, gx, gz));
       const bx = gx * BLOCK_PITCH;
       const bz = gz * BLOCK_PITCH;
+      const district = getDistrictForBlock(gx, gz);
 
       if (gx === 0 && gz === 0) {
         buildHeroPlaza(sidewalks, cells, blockRng);
+        blockRanges.push({ key: '0,0', gx, gz, startCell, endCell: cells.length });
         continue;
       }
 
@@ -1017,15 +1110,15 @@ export function generateCity(worldSeed: number): GeneratedCityData {
         width: SIDEWALK_SIZE,
         depth: SIDEWALK_SIZE,
         height: SIDEWALK_HEIGHT,
-        colorHex: (gx + gz) % 2 === 0 ? 0x475569 : 0x526075,
+        colorHex:
+          (gx + gz) % 2 === 0 ? district.sidewalkEvenHex : district.sidewalkOddHex,
       });
 
       const distFromCenter = Math.max(Math.abs(gx), Math.abs(gz));
       const singleLargeTower = blockRng.next() < 0.55;
 
       if (singleLargeTower) {
-        const archetypes: BuildingArchetype[] = ['glass_tower', 'terraced_apt', 'neon_midrise'];
-        const arch = archetypes[blockRng.nextInt(0, archetypes.length - 1)];
+        const arch = pickDistrictArchetype(district, blockRng);
         const gw = blockRng.nextInt(5, 6);
         const gd = blockRng.nextInt(5, 6);
         const baseFloors =
@@ -1034,7 +1127,10 @@ export function generateCity(worldSeed: number): GeneratedCityData {
             : arch === 'terraced_apt'
               ? blockRng.nextInt(5, 8)
               : blockRng.nextInt(4, 6);
-        const floors = distFromCenter === 2 ? baseFloors + 1 : baseFloors;
+        const floors = Math.min(
+          14,
+          baseFloors + (distFromCenter === 2 ? 1 : 0) + district.floorBonus
+        );
 
         buildModularBuilding(
           nextBuildingId++,
@@ -1051,10 +1147,8 @@ export function generateCity(worldSeed: number): GeneratedCityData {
       } else {
         // Split block into 2 distinct buildings separated by a 3m alley
         const splitHorizontal = blockRng.next() < 0.5;
-        const archA: BuildingArchetype =
-          blockRng.next() < 0.5 ? 'terraced_apt' : 'neon_midrise';
-        const archB: BuildingArchetype =
-          blockRng.next() < 0.5 ? 'glass_tower' : 'terraced_apt';
+        const archA = pickDistrictArchetype(district, blockRng);
+        const archB = pickDistrictArchetype(district, blockRng);
 
         if (splitHorizontal) {
           buildModularBuilding(
@@ -1064,7 +1158,7 @@ export function generateCity(worldSeed: number): GeneratedCityData {
             bz,
             3,
             5,
-            blockRng.nextInt(4, 7),
+            Math.min(12, blockRng.nextInt(4, 7) + district.floorBonus),
             blockRng,
             buildings,
             cells
@@ -1076,7 +1170,7 @@ export function generateCity(worldSeed: number): GeneratedCityData {
             bz,
             3,
             5,
-            blockRng.nextInt(5, 9),
+            Math.min(13, blockRng.nextInt(5, 9) + district.floorBonus),
             blockRng,
             buildings,
             cells
@@ -1089,7 +1183,7 @@ export function generateCity(worldSeed: number): GeneratedCityData {
             bz - 6.0,
             5,
             3,
-            blockRng.nextInt(4, 7),
+            Math.min(12, blockRng.nextInt(4, 7) + district.floorBonus),
             blockRng,
             buildings,
             cells
@@ -1101,7 +1195,7 @@ export function generateCity(worldSeed: number): GeneratedCityData {
             bz + 6.0,
             5,
             3,
-            blockRng.nextInt(5, 9),
+            Math.min(13, blockRng.nextInt(5, 9) + district.floorBonus),
             blockRng,
             buildings,
             cells
@@ -1110,8 +1204,10 @@ export function generateCity(worldSeed: number): GeneratedCityData {
       }
 
       addBlockStreetProps(bx, bz, blockRng, cells);
+      addDistrictExtraProps(bx, bz, district, cells);
+      blockRanges.push({ key: `${gx},${gz}`, gx, gz, startCell, endCell: cells.length });
     }
   }
 
-  return { sidewalks, roadMarkings, buildings, cells };
+  return { sidewalks, roadMarkings, buildings, cells, blockRanges, minGx, maxGx, minGz, maxGz };
 }

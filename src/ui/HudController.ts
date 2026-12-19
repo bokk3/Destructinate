@@ -20,9 +20,16 @@ import type {
   ProjectedLookPos,
   ProjectedScreenPos,
 } from '../render/GameRenderer';
-import { ARENA_HALF_EXTENT, CELL_SIZE } from '../shared/constants';
+import { ARENA_HALF_EXTENT, BLOCK_PITCH, CELL_SIZE } from '../shared/constants';
 import { getHeroPalette } from '../shared/heroPalettes';
 import { CellKind } from '../sim/CityTypes';
+import {
+  DISTRICT_LIST,
+  getDistrictAtWorldPos,
+  getDistrictForBlock,
+  worldToBlockCoord,
+  type DistrictId,
+} from '../sim/DistrictBiomes';
 import type { Simulation } from '../sim/Simulation';
 import {
   ABILITY_LABEL,
@@ -278,6 +285,18 @@ export class HudController {
   private lastColorSlot = -1;
   private lastShielded = false;
   private lastKoText = '';
+  private lastDistrictId: DistrictId | null = null;
+
+  private readonly btnWorldMapEl: HTMLButtonElement;
+  private readonly hudDistrictDotEl: HTMLElement;
+  private readonly hudDistrictNameEl: HTMLElement;
+  private readonly worldMapModalEl: HTMLElement;
+  private readonly btnCloseWorldMapEl: HTMLButtonElement;
+  private readonly worldMapCanvas: HTMLCanvasElement;
+  private readonly worldMapCtx: CanvasRenderingContext2D | null;
+  private readonly worldMapSubtitleEl: HTMLElement;
+  private readonly worldMapListEl: HTMLElement;
+  private worldMapOpen = false;
 
   private prevXpSnapshot = 0;
   private timeBonusTimer = 0;
@@ -407,6 +426,15 @@ export class HudController {
 
     this.radarCanvas = this.req('city-radar') as HTMLCanvasElement;
     this.radarCtx = this.radarCanvas.getContext('2d');
+    this.btnWorldMapEl = this.req('btn-world-map') as HTMLButtonElement;
+    this.hudDistrictDotEl = this.req('hud-district-dot');
+    this.hudDistrictNameEl = this.req('hud-district-name');
+    this.worldMapModalEl = this.req('world-map-modal');
+    this.btnCloseWorldMapEl = this.req('btn-close-world-map') as HTMLButtonElement;
+    this.worldMapCanvas = this.req('world-map-canvas') as HTMLCanvasElement;
+    this.worldMapCtx = this.worldMapCanvas.getContext('2d');
+    this.worldMapSubtitleEl = this.req('wmap-subtitle');
+    this.worldMapListEl = this.req('wmap-district-list');
     this.integrityBoxEl = this.req('integrity-box');
     this.integrityTextEl = this.req('integrity-text');
     this.integrityFillEl = this.req('integrity-fill');
@@ -783,13 +811,154 @@ export class HudController {
       void this.handleAccountLogout();
     });
 
+    bindBtn(this.btnWorldMapEl, () => this.openWorldMap());
+    bindBtn(this.btnCloseWorldMapEl, () => this.closeWorldMap());
+    this.radarCanvas.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openWorldMap();
+    });
+    window.addEventListener('keydown', (e) => {
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.code === 'KeyM' && !e.repeat) {
+        if (this.worldMapOpen) {
+          this.closeWorldMap();
+        } else if (!this.modalOpen && !this.pvpModalOpen && !this.accountModalOpen) {
+          this.openWorldMap();
+        }
+      } else if (e.code === 'Escape' && this.worldMapOpen) {
+        this.closeWorldMap();
+      }
+    });
+
     this.syncAccountUi();
     this.refreshProgressUi();
   }
 
+  private openWorldMap(): void {
+    const sim = this.callbacks.getLatestSim();
+    this.worldMapOpen = true;
+    this.worldMapModalEl.classList.add('visible');
+    this.notifyModalState();
+    this.renderWorldMap(sim);
+  }
+
+  private closeWorldMap(): void {
+    this.worldMapOpen = false;
+    this.worldMapModalEl.classList.remove('visible');
+    this.notifyModalState();
+  }
+
+  private renderWorldMap(sim: Simulation): void {
+    const p = sim.state.player;
+    const curDistrict = getDistrictAtWorldPos(p.pos[0], p.pos[2]);
+    const radius = sim.worldBlockRadius;
+    const gridDim = radius * 2 + 1;
+    const meters = gridDim * BLOCK_PITCH;
+    this.worldMapSubtitleEl.textContent = sim.largeWorld
+      ? `${meters}m × ${meters}m · 5 DISTRICTS · CLICK A DISTRICT TO FAST-TRAVEL`
+      : `${meters}m × ${meters}m COMPACT ARENA (SWITCH TO FREE ROAM FOR FULL MEGACITY)`;
+
+    // Draw 2D Megacity District Map
+    const ctx = this.worldMapCtx;
+    if (ctx) {
+      const size = 240;
+      const pad = 10;
+      const cellPx = (size - pad * 2) / gridDim;
+      ctx.clearRect(0, 0, size, size);
+
+      for (let gx = -radius; gx <= radius; gx++) {
+        for (let gz = -radius; gz <= radius; gz++) {
+          const d = getDistrictForBlock(gx, gz);
+          const x = pad + (gx + radius) * cellPx;
+          const y = pad + (gz + radius) * cellPx;
+          const key = `${gx},${gz}`;
+          const destroyed = sim.persistedDestroyed.get(key)?.size ?? 0;
+
+          ctx.fillStyle = d.cssColor;
+          ctx.globalAlpha = destroyed > 20 ? 0.25 : 0.62;
+          ctx.fillRect(x + 0.8, y + 0.8, Math.max(2, cellPx - 1.6), Math.max(2, cellPx - 1.6));
+        }
+      }
+      ctx.globalAlpha = 1;
+
+      // Active 5x5 high-detail destructible window outline
+      const ax = pad + (sim.city.minGx + radius) * cellPx;
+      const ay = pad + (sim.city.minGz + radius) * cellPx;
+      const aw = (sim.city.maxGx - sim.city.minGx + 1) * cellPx;
+      const ah = (sim.city.maxGz - sim.city.minGz + 1) * cellPx;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(ax, ay, aw, ah);
+
+      // Hero dot
+      const hGx = Math.max(-radius, Math.min(radius, worldToBlockCoord(p.pos[0])));
+      const hGz = Math.max(-radius, Math.min(radius, worldToBlockCoord(p.pos[2])));
+      const hx = pad + (hGx + radius + 0.5) * cellPx;
+      const hy = pad + (hGz + radius + 0.5) * cellPx;
+      ctx.fillStyle = '#facc15';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Populate District Fast-Travel cards
+    this.worldMapListEl.textContent = '';
+    for (let i = 0; i < DISTRICT_LIST.length; i++) {
+      const d = DISTRICT_LIST[i];
+      const isHere = d.id === curDistrict.id;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `wmap-district-btn${isHere ? ' is-here' : ''}`;
+
+      const info = document.createElement('div');
+      info.className = 'wmap-d-info';
+      const name = document.createElement('div');
+      name.className = 'wmap-d-name';
+      const dot = document.createElement('span');
+      dot.className = 'hud-district-dot';
+      dot.style.background = d.cssColor;
+      dot.style.color = d.cssColor;
+      const label = document.createElement('span');
+      label.textContent = d.name;
+      name.append(dot, label);
+      const tag = document.createElement('div');
+      tag.className = 'wmap-d-tag';
+      tag.textContent = d.tagline;
+      info.append(name, tag);
+
+      const warp = document.createElement('span');
+      warp.className = 'wmap-warp-pill';
+      warp.textContent = isHere ? 'HERE' : 'WARP';
+
+      btn.append(info, warp);
+      btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        btn.blur();
+        if (!sim.largeWorld && d.id !== 'sky_plaza') {
+          this.showStyleCallout('SWITCH TO FREE ROAM FOR FULL MEGACITY!');
+          this.closeWorldMap();
+          return;
+        }
+        sim.warpToDistrict(d.id);
+        this.closeWorldMap();
+        this.showStyleCallout(`WARPED TO ${d.name}!`);
+      });
+      this.worldMapListEl.appendChild(btn);
+    }
+  }
+
   private notifyModalState(): void {
     this.callbacks.onModalVisibilityChange(
-      this.modalOpen || this.pvpModalOpen || this.pvpVictoryOpen || this.accountModalOpen
+      this.modalOpen ||
+        this.pvpModalOpen ||
+        this.pvpVictoryOpen ||
+        this.accountModalOpen ||
+        this.worldMapOpen
     );
   }
 
@@ -1799,6 +1968,8 @@ export class HudController {
     const size = 96;
     const half = size * 0.5;
     const scale = (half - 6) / ARENA_HALF_EXTENT;
+    const originX = sim.city.centerGx * BLOCK_PITCH;
+    const originZ = sim.city.centerGz * BLOCK_PITCH;
 
     ctx.clearRect(0, 0, size, size);
 
@@ -1820,8 +1991,8 @@ export class HudController {
     for (let b = 0; b < bCount; b++) {
       if (sim.city.isBuildingCollapsed(b)) continue;
       sim.city.getBuildingCenterXZ(b, this.centerScratch);
-      const rx = half + this.centerScratch[0] * scale;
-      const rz = half + this.centerScratch[1] * scale;
+      const rx = half + (this.centerScratch[0] - originX) * scale;
+      const rz = half + (this.centerScratch[1] - originZ) * scale;
       const meta = sim.city.buildings[b];
       const rw = Math.max(3, meta.gridW * CELL_SIZE * scale);
       const rd = Math.max(3, meta.gridD * CELL_SIZE * scale);
@@ -1841,8 +2012,8 @@ export class HudController {
     // Golden Vault Trucks
     for (let i = 0; i < sim.traffic.capacity; i++) {
       if (sim.traffic.active[i] === 0 || sim.traffic.isGoldTruck[i] === 0) continue;
-      const gx = half + sim.traffic.posX[i] * scale;
-      const gz = half + sim.traffic.posZ[i] * scale;
+      const gx = half + (sim.traffic.posX[i] - originX) * scale;
+      const gz = half + (sim.traffic.posZ[i] - originZ) * scale;
       ctx.fillStyle = '#ffd700';
       ctx.beginPath();
       ctx.arc(gx, gz, 2.5, 0, Math.PI * 2);
@@ -1853,8 +2024,8 @@ export class HudController {
     for (let i = 0; i < sim.remotePlayers.length; i++) {
       const rp = sim.remotePlayers[i];
       if (rp.hp <= 0 || rp.koRespawnTimer > 0) continue;
-      const rx = half + rp.pos[0] * scale;
-      const rz = half + rp.pos[2] * scale;
+      const rx = half + (rp.pos[0] - originX) * scale;
+      const rz = half + (rp.pos[2] - originZ) * scale;
       ctx.fillStyle = getHeroPalette(rp.colorSlot).cssColor;
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.2;
@@ -1866,8 +2037,8 @@ export class HudController {
 
     // Hero dot & camera view direction
     const p = sim.state.player;
-    const hx = half + p.pos[0] * scale;
-    const hz = half + p.pos[2] * scale;
+    const hx = half + (p.pos[0] - originX) * scale;
+    const hz = half + (p.pos[2] - originZ) * scale;
 
     ctx.fillStyle = 'rgba(56, 249, 255, 0.25)';
     ctx.beginPath();
@@ -2161,10 +2332,21 @@ export class HudController {
       this.integrityFillEl.style.width = `${intPct}%`;
     }
 
-    // Tactical Radar (~15Hz)
+    // Tactical Radar (~15Hz) + Live District Arrival Banner
     this.radarFrameCounter += 1;
     if (this.radarFrameCounter % 4 === 0) {
       this.drawRadar(sim, cameraYaw);
+      const district = getDistrictAtWorldPos(p.pos[0], p.pos[2]);
+      if (district.id !== this.lastDistrictId) {
+        const hadPrev = this.lastDistrictId !== null;
+        this.lastDistrictId = district.id;
+        this.hudDistrictNameEl.textContent = district.shortName;
+        this.hudDistrictDotEl.style.background = district.cssColor;
+        this.hudDistrictDotEl.style.color = district.cssColor;
+        if (hadPrev && sim.largeWorld) {
+          this.showStyleCallout(`ENTERING ${district.name}`);
+        }
+      }
     }
 
     if (sim.state.mode !== this.lastMode) {

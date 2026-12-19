@@ -2368,3 +2368,187 @@ body {
     margin-right: 4px;
   }
 }
+
+/* ==========================================================================
+   District HUD Pill & Megacity World Map Modal (Phase 1)
+   ========================================================================== */
+.radar-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+
+.hud-district-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 249, 255, 0.42);
+  background: rgba(11, 18, 36, 0.86);
+  backdrop-filter: blur(8px);
+  color: #f8fafc;
+  font-family: inherit;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+.hud-district-pill:hover {
+  border-color: #38f9ff;
+  background: rgba(15, 28, 56, 0.94);
+}
+
+.hud-district-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #38f9ff;
+  box-shadow: 0 0 8px currentColor;
+}
+
+.hud-map-key {
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(56, 249, 255, 0.18);
+  color: #7dd3fc;
+  font-size: 8px;
+}
+
+#world-map-modal {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(94vw, 520px);
+  max-height: min(90vh, 620px);
+  height: fit-content;
+  padding: 18px 20px 20px;
+  border-radius: 22px;
+  background: rgba(10, 17, 34, 0.96);
+  backdrop-filter: blur(14px);
+  border: 2px solid rgba(56, 249, 255, 0.55);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.82);
+  display: none;
+  flex-direction: column;
+  gap: 14px;
+  z-index: 44;
+}
+
+#world-map-modal.visible {
+  display: flex;
+}
+
+.wmap-title-block {
+  text-align: left;
+}
+
+.wmap-title {
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #f8fafc;
+}
+
+.wmap-subtitle {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+
+.wmap-body {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 14px;
+  align-items: start;
+  overflow-y: auto;
+}
+
+#world-map-canvas {
+  width: 220px;
+  height: 220px;
+  border-radius: 14px;
+  border: 1.5px solid rgba(56, 249, 255, 0.35);
+  background: #070d1f;
+}
+
+.wmap-district-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.wmap-district-btn {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.78);
+  color: #f8fafc;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  transition: border-color 0.14s ease, transform 0.12s ease;
+}
+
+.wmap-district-btn:hover {
+  border-color: #38f9ff;
+  transform: translateY(-1px);
+}
+
+.wmap-district-btn.is-here {
+  border-color: #facc15;
+  background: rgba(250, 204, 21, 0.12);
+}
+
+.wmap-d-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wmap-d-name {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wmap-d-tag {
+  font-size: 9px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+
+.wmap-warp-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(56, 249, 255, 0.18);
+  color: #38f9ff;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+@media (max-width: 540px) {
+  .wmap-body {
+    grid-template-columns: 1fr;
+    justify-items: center;
+  }
+  .wmap-district-list {
+    width: 100%;
+  }
+}
