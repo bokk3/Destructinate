@@ -157,9 +157,11 @@ function main(): void {
     const res = evaluateProgressUnlocks(prog);
     if (res.newlyCompletedMissions.length > 0 || res.newlyUnlockedAchievements.length > 0) {
       if (res.bonusXp > 0) {
-        sim.grantCombatXp(res.bonusXp, 2);
+        if (sim.state.mode === 'sandbox') {
+          sim.grantCombatXp(res.bonusXp, 2);
+          prevTrackedXp = sim.state.player.xp;
+        }
         prog.stats.totalXpEarned += res.bonusXp;
-        prevTrackedXp = sim.state.player.xp;
       }
       if (res.newlyCompletedMissions.length > 0) {
         const m = res.newlyCompletedMissions[0];
@@ -699,6 +701,9 @@ function main(): void {
     if (!welcomeOpen) return;
     welcomeOpen = false;
     welcomeScreenEl?.classList.remove('visible');
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
     sound.unlock();
     const targetMode = modeOverride ?? selectedWelcomeMode;
     if (targetMode === 'blitz') {

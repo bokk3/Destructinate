@@ -522,6 +522,7 @@ export class HudController {
       });
       el.addEventListener('click', (e) => {
         e.stopPropagation();
+        el.blur();
         fn();
       });
     };

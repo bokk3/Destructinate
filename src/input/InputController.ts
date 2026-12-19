@@ -227,6 +227,12 @@ export class InputController {
       if (this.modalOpen || activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
         return;
       }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (activeTag === 'BUTTON' && document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+      }
       if (e.code === 'Space' && !e.repeat) {
         this.spaceHeld = true;
         if (this.latestPlayerRef.canWallKick) {
