@@ -1001,6 +1001,19 @@ function main(): void {
     sendImmediatePose();
   }, 100);
 
+  const gpUiHooks = {
+    onConfirm: () => {
+      if (welcomeOpen && !hudModalOpen) {
+        dismissWelcome();
+      }
+    },
+    onToggleMap: () => {
+      if (!welcomeOpen) {
+        document.getElementById('btn-world-map')?.click();
+      }
+    },
+  };
+
   const frame = (nowMs: number): void => {
     const rawDtSec = Math.min((nowMs - lastTimeMs) / 1000, MAX_ACCUMULATOR);
     const frameMs = nowMs - lastTimeMs;
@@ -1009,6 +1022,11 @@ function main(): void {
     if (perf.recordFrame(frameMs)) {
       const [w, h] = getViewportSize();
       renderer.setDpr(perf.currentDpr, w, h);
+    }
+
+    const gpNotice = input.pollGamepad(rawDtSec, gpUiHooks);
+    if (gpNotice) {
+      hud.showPublicToast(gpNotice);
     }
 
     if (welcomeOpen) {
@@ -1128,6 +1146,23 @@ function main(): void {
     const speed3d = Math.hypot(p.vel[0], p.vel[1], p.vel[2]);
     sound.updateFrame(speed3d, p.jumpCharge, p.grounded, p.combo, p.overdriveTimer > 0);
     sound.processEvents(sim, frameDestructionEvents, frameActionEvents);
+
+    // XInput haptic rumble synced to superhero impacts
+    for (let i = 0; i < frameActionEvents.length; i++) {
+      const ev = frameActionEvents[i];
+      if (ev.actorId !== p.actorId) continue;
+      if (ev.type === 'hypernova') {
+        input.triggerRumble(0.95, 0.85, 220);
+      } else if (ev.type === 'building_collapse' || ev.type === 'bounty_collapse') {
+        input.triggerRumble(0.85, 0.65, 190);
+      } else if (ev.type === 'explosion' || (ev.type === 'slam' && ev.power >= 0.85)) {
+        input.triggerRumble(0.72, 0.55, 140);
+      } else if (ev.type === 'punch') {
+        input.triggerRumble(0.38, 0.28, 70);
+      } else if (ev.type === 'wallkick' || ev.type === 'dash') {
+        input.triggerRumble(0.22, 0.34, 55);
+      }
+    }
 
     // Track real-time career stats for 10 Missions & 20 Achievements (zero allocations)
     const stats = api.getProgress().stats;

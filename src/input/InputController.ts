@@ -101,6 +101,13 @@ export class InputController {
   private jumpButtonPointerId: number | null = null;
   private jumpButtonHeld = false;
   private spaceHeld = false;
+  private gpJumpHeld = false;
+  private gpMoveX = 0;
+  private gpMoveY = 0;
+  private gpConnected = false;
+  private gpIndex = -1;
+  private gpFireRepeatTimer = 0;
+  private readonly prevGpButtons = new Uint8Array(18);
   private jumpQueued = false;
   private jumpBufferTimer = 0;
   private wallKickQueued = false;
@@ -206,7 +213,10 @@ export class InputController {
       this.slamQueued = false;
       this.dashQueued = false;
       this.ultQueued = false;
-      this.resetJoystick();
+      this.gpMoveX = 0;
+    this.gpMoveY = 0;
+    this.gpJumpHeld = false;
+    this.resetJoystick();
       this.cameraPointerId = null;
       this.actionLookPointerId = null;
       if (document.pointerLockElement === this.hud.canvas && document.exitPointerLock) {
@@ -272,7 +282,10 @@ export class InputController {
       this.spaceHeld = false;
       this.jumpButtonHeld = false;
       this.rightMouseDown = false;
-      this.resetJoystick();
+      this.gpMoveX = 0;
+    this.gpMoveY = 0;
+    this.gpJumpHeld = false;
+    this.resetJoystick();
       this.cameraPointerId = null;
       this.actionLookPointerId = null;
     });
@@ -383,7 +396,10 @@ export class InputController {
         return;
       }
       if (e.pointerId === this.joystickPointerId) {
-        this.resetJoystick();
+        this.gpMoveX = 0;
+    this.gpMoveY = 0;
+    this.gpJumpHeld = false;
+    this.resetJoystick();
       } else if (e.pointerId === this.cameraPointerId) {
         const drift = Math.hypot(e.clientX - this.camTouchStartX, e.clientY - this.camTouchStartY);
         if (drift < 24) {
@@ -562,6 +578,189 @@ export class InputController {
     this.cameraYaw += diff * Math.min(1, dt * alignRate);
   }
 
+  /**
+   * Polls connected XInput / Standard Gamepad (zero heap allocations).
+   * Returns a connection status message on first connect/disconnect, else null.
+   */
+  pollGamepad(
+    dt: number,
+    uiHooks?: { onConfirm?: () => void; onToggleMap?: () => void }
+  ): string | null {
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+      return null;
+    }
+    const pads = navigator.getGamepads();
+    let gp: Gamepad | null = null;
+    if (this.gpIndex >= 0 && pads[this.gpIndex]?.connected) {
+      gp = pads[this.gpIndex];
+    } else {
+      for (let i = 0; i < pads.length; i++) {
+        const cand = pads[i];
+        if (cand && cand.connected) {
+          gp = cand;
+          this.gpIndex = i;
+          break;
+        }
+      }
+    }
+
+    if (!gp) {
+      this.gpMoveX = 0;
+      this.gpMoveY = 0;
+      this.gpJumpHeld = false;
+      if (this.gpConnected) {
+        this.gpConnected = false;
+        this.gpIndex = -1;
+        this.prevGpButtons.fill(0);
+        return 'GAMEPAD DISCONNECTED';
+      }
+      return null;
+    }
+
+    let statusMsg: string | null = null;
+    if (!this.gpConnected) {
+      this.gpConnected = true;
+      statusMsg = 'XINPUT CONTROLLER CONNECTED';
+    }
+
+    const btns = gp.buttons;
+    const isDown = (idx: number): boolean => {
+      const b = btns[idx];
+      return b ? b.pressed || b.value > 0.35 : false;
+    };
+    const justPressed = (idx: number): boolean => {
+      const cur = isDown(idx) ? 1 : 0;
+      const prev = this.prevGpButtons[idx];
+      return cur === 1 && prev === 0;
+    };
+
+    // Modal / Greeting Menu navigation via A (0) or Start (9)
+    if (this.modalOpen) {
+      this.gpMoveX = 0;
+      this.gpMoveY = 0;
+      this.gpJumpHeld = false;
+      if (justPressed(0) || justPressed(9)) {
+        uiHooks?.onConfirm?.();
+      } else if (justPressed(8) || justPressed(13)) {
+        uiHooks?.onToggleMap?.();
+      }
+      for (let i = 0; i < 18 && i < btns.length; i++) {
+        this.prevGpButtons[i] = isDown(i) ? 1 : 0;
+      }
+      return statusMsg;
+    }
+
+    // Left Stick: 360° analog movement with 0.15 radial deadzone
+    const rawLx = gp.axes[0] ?? 0;
+    const rawLy = gp.axes[1] ?? 0;
+    const lMag = Math.hypot(rawLx, rawLy);
+    if (lMag > 0.15) {
+      const scaled = Math.min(1, (lMag - 0.15) / 0.85);
+      this.gpMoveX = (rawLx / lMag) * scaled;
+      this.gpMoveY = (rawLy / lMag) * scaled;
+    } else {
+      this.gpMoveX = 0;
+      this.gpMoveY = 0;
+    }
+
+    // Right Stick: smooth 360° camera orbit + pitch
+    const rawRx = gp.axes[2] ?? 0;
+    const rawRy = gp.axes[3] ?? 0;
+    const rMag = Math.hypot(rawRx, rawRy);
+    if (rMag > 0.16) {
+      const scaled = Math.min(1, (rMag - 0.16) / 0.84);
+      const curve = scaled * scaled; // Fine aim at low tilt, fast spin at full tilt
+      const nx = (rawRx / rMag) * curve;
+      const ny = (rawRy / rMag) * curve;
+      this.cameraYaw -= nx * 2.95 * dt;
+      this.cameraPitch = clamp(this.cameraPitch + ny * 2.2 * dt, MIN_PITCH, MAX_PITCH);
+      this.timeSinceManualLook = 0;
+    }
+
+    // D-Pad Left (14) / Right (15): Camera zoom
+    if (isDown(14)) {
+      this.cameraZoom = clamp(this.cameraZoom - 0.75 * dt, 0.68, 1.45);
+    } else if (isDown(15)) {
+      this.cameraZoom = clamp(this.cameraZoom + 0.75 * dt, 0.68, 1.45);
+    }
+
+    // A (0): Quad Jump / Wall-Kick + Hold to Super-Jump charge
+    this.gpJumpHeld = isDown(0);
+    if (justPressed(0)) {
+      if (this.latestPlayerRef.canWallKick) {
+        this.wallKickQueued = true;
+      } else {
+        this.jumpQueued = true;
+        this.jumpBufferTimer = 0.14;
+      }
+    }
+
+    // X (2) or RT (7): Mega Punch
+    if (justPressed(2) || justPressed(7)) {
+      this.punchQueued = true;
+    }
+
+    // B (1) or LB (4): 3D Air / Ground Dash
+    if (justPressed(1) || justPressed(4)) {
+      this.dashQueued = true;
+    }
+
+    // Y (3) or R3 (11): Meteor Slam / Stomp
+    if (justPressed(3) || justPressed(11)) {
+      this.slamQueued = true;
+    }
+
+    // LT (6) or RB (5): Fire Blaster (supports hold-to-fire)
+    if (this.gpFireRepeatTimer > 0) {
+      this.gpFireRepeatTimer = Math.max(0, this.gpFireRepeatTimer - dt);
+    }
+    if (justPressed(6) || justPressed(5)) {
+      this.fireQueued = true;
+      this.gpFireRepeatTimer = 0.18;
+    } else if ((isDown(6) || isDown(5)) && this.gpFireRepeatTimer === 0) {
+      this.fireQueued = true;
+      this.gpFireRepeatTimer = 0.18;
+    }
+
+    // D-Pad Up (12) or L3 (10) or LB+RB: Hypernova Ultimate
+    if (justPressed(12) || justPressed(10) || (isDown(4) && justPressed(5))) {
+      this.ultQueued = true;
+    }
+
+    // View/Back (8) or D-Pad Down (13): Toggle Megacity World Map
+    if (justPressed(8) || justPressed(13)) {
+      uiHooks?.onToggleMap?.();
+    }
+
+    for (let i = 0; i < 18 && i < btns.length; i++) {
+      this.prevGpButtons[i] = isDown(i) ? 1 : 0;
+    }
+
+    return statusMsg;
+  }
+
+  triggerRumble(strongMagnitude: number, weakMagnitude: number, durationMs: number): void {
+    if (!this.gpConnected || this.gpIndex < 0) return;
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return;
+    const gp = navigator.getGamepads()[this.gpIndex];
+    const actuator = gp?.vibrationActuator as
+      | { playEffect?: (type: string, params: Record<string, number>) => Promise<unknown> }
+      | undefined;
+    if (!actuator || typeof actuator.playEffect !== 'function') return;
+    try {
+      void actuator
+        .playEffect('dual-rumble', {
+          startDelay: 0,
+          duration: durationMs,
+          weakMagnitude: clamp(weakMagnitude, 0, 1),
+          strongMagnitude: clamp(strongMagnitude, 0, 1),
+        })
+        .catch(() => {});
+    } catch {
+      // Ignore browsers without dual-rumble support
+    }
+  }
+
   emitTickCommands(sim: Simulation, transport: INetworkTransport): void {
     const p = sim.state.player;
     this.latestPlayerRef.canWallKick = p.canWallKick;
@@ -570,8 +769,8 @@ export class InputController {
       this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - FIXED_DT);
     }
 
-    let localRight = this.joyNormX;
-    let localBack = this.joyNormY;
+    let localRight = this.joyNormX + this.gpMoveX;
+    let localBack = this.joyNormY + this.gpMoveY;
 
     if (this.pressedKeys.has('KeyA') || this.pressedKeys.has('ArrowLeft')) localRight -= 1;
     if (this.pressedKeys.has('KeyD') || this.pressedKeys.has('ArrowRight')) localRight += 1;
@@ -599,7 +798,7 @@ export class InputController {
     this.moveCmd.moveX = worldX;
     this.moveCmd.moveZ = worldZ;
     this.moveCmd.sprint = isSprinting;
-    this.moveCmd.jumpCharging = this.spaceHeld || this.jumpButtonHeld;
+    this.moveCmd.jumpCharging = this.spaceHeld || this.jumpButtonHeld || this.gpJumpHeld;
     this.moveCmd.yaw = localLen > 0.05 ? Math.atan2(worldX, worldZ) : p.yaw;
 
     transport.sendCommand(this.moveCmd);
