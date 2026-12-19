@@ -1,4 +1,15 @@
-import type { ApiClient, LeaderboardEntry, PlayerProfile } from '../net/ApiClient';
+import type {
+  ApiClient,
+  LeaderboardEntry,
+  PlayerProfile,
+  ScoreboardCareerEntry,
+  ScoreboardPayload,
+  ScoreboardPvpEntry,
+} from '../net/ApiClient';
+import {
+  ACHIEVEMENTS,
+  MISSIONS,
+} from '../shared/missionsAndAchievements';
 import type {
   PvpLobbyRoom,
   PvpLobbySnapshot,
@@ -114,6 +125,7 @@ export class HudController {
   private readonly btnModeEl: HTMLButtonElement;
   private readonly btnNewCityEl: HTMLButtonElement;
   private readonly btnLeaderboardEl: HTMLButtonElement;
+  private readonly btnMissionsEl: HTMLButtonElement;
   private readonly btnMusicEl: HTMLButtonElement;
   private readonly btnMuteEl: HTMLButtonElement;
   private readonly btnPvpEl: HTMLButtonElement;
@@ -207,9 +219,20 @@ export class HudController {
   private readonly modalEl: HTMLElement;
   private readonly tabSummaryEl: HTMLButtonElement;
   private readonly tabLeaderboardEl: HTMLButtonElement;
+  private readonly tabMissionsEl: HTMLButtonElement;
+  private readonly tabAchievementsEl: HTMLButtonElement;
   private readonly panelSummaryEl: HTMLElement;
   private readonly panelLeaderboardEl: HTMLElement;
+  private readonly panelMissionsEl: HTMLElement;
+  private readonly panelAchievementsEl: HTMLElement;
   private readonly btnCloseModalEl: HTMLButtonElement;
+  private readonly sbSubRunsEl: HTMLButtonElement;
+  private readonly sbSubCareerEl: HTMLButtonElement;
+  private readonly sbSubPvpEl: HTMLButtonElement;
+  private readonly missionsProgressLabelEl: HTMLElement;
+  private readonly missionsListEl: HTMLElement;
+  private readonly achievementsProgressLabelEl: HTMLElement;
+  private readonly achievementsListEl: HTMLElement;
 
   private readonly summaryKickerEl: HTMLElement;
   private readonly summaryScoreEl: HTMLElement;
@@ -272,6 +295,9 @@ export class HudController {
   private pvpVictoryOpen = false;
   private accountModalOpen = false;
   private accountAuthMode: 'login' | 'register' = 'login';
+  private activeScoreboardSub: 'runs' | 'career' | 'pvp' = 'runs';
+  private cachedScoreboard: ScoreboardPayload = { topRuns: [], topCareer: [], topPvp: [] };
+  private scoreboardOffline = false;
   private currentRoomCode = '';
   private quickSearchGen = 0;
   private quickSearchCancelled = false;
@@ -299,6 +325,7 @@ export class HudController {
     this.btnModeEl = this.req('btn-mode') as HTMLButtonElement;
     this.btnNewCityEl = this.req('btn-new-city') as HTMLButtonElement;
     this.btnLeaderboardEl = this.req('btn-leaderboard') as HTMLButtonElement;
+    this.btnMissionsEl = this.req('btn-missions') as HTMLButtonElement;
     this.btnMusicEl = this.req('btn-music') as HTMLButtonElement;
     this.btnMuteEl = this.req('btn-mute') as HTMLButtonElement;
     this.btnPvpEl = this.req('btn-pvp') as HTMLButtonElement;
@@ -392,9 +419,20 @@ export class HudController {
     this.modalEl = this.req('run-summary-card');
     this.tabSummaryEl = this.req('tab-summary') as HTMLButtonElement;
     this.tabLeaderboardEl = this.req('tab-leaderboard') as HTMLButtonElement;
+    this.tabMissionsEl = this.req('tab-missions') as HTMLButtonElement;
+    this.tabAchievementsEl = this.req('tab-achievements') as HTMLButtonElement;
     this.panelSummaryEl = this.req('tab-panel-summary');
     this.panelLeaderboardEl = this.req('tab-panel-leaderboard');
+    this.panelMissionsEl = this.req('tab-panel-missions');
+    this.panelAchievementsEl = this.req('tab-panel-achievements');
     this.btnCloseModalEl = this.req('btn-close-modal') as HTMLButtonElement;
+    this.sbSubRunsEl = this.req('sb-sub-runs') as HTMLButtonElement;
+    this.sbSubCareerEl = this.req('sb-sub-career') as HTMLButtonElement;
+    this.sbSubPvpEl = this.req('sb-sub-pvp') as HTMLButtonElement;
+    this.missionsProgressLabelEl = this.req('missions-progress-label');
+    this.missionsListEl = this.req('missions-list');
+    this.achievementsProgressLabelEl = this.req('achievements-progress-label');
+    this.achievementsListEl = this.req('achievements-list');
 
     this.summaryKickerEl = this.req('summary-kicker');
     this.summaryScoreEl = this.req('summary-score');
@@ -492,6 +530,9 @@ export class HudController {
     bindBtn(this.btnLeaderboardEl, () => {
       this.openModal('leaderboard', this.callbacks.getLatestSim());
     });
+    bindBtn(this.btnMissionsEl, () => {
+      this.openModal('missions', this.callbacks.getLatestSim());
+    });
     bindBtn(this.btnMusicEl, () => {
       this.syncMusicButton(callbacks.onToggleMusic());
     });
@@ -504,6 +545,17 @@ export class HudController {
       this.switchTab('leaderboard');
       void this.refreshLeaderboard();
     });
+    bindBtn(this.tabMissionsEl, () => {
+      this.switchTab('missions');
+      this.renderMissions();
+    });
+    bindBtn(this.tabAchievementsEl, () => {
+      this.switchTab('achievements');
+      this.renderAchievements();
+    });
+    bindBtn(this.sbSubRunsEl, () => this.switchScoreboardSub('runs'));
+    bindBtn(this.sbSubCareerEl, () => this.switchScoreboardSub('career'));
+    bindBtn(this.sbSubPvpEl, () => this.switchScoreboardSub('pvp'));
     bindBtn(this.btnCloseModalEl, () => {
       const latestSim = this.callbacks.getLatestSim();
       this.closeModal();
@@ -730,6 +782,7 @@ export class HudController {
     });
 
     this.syncAccountUi();
+    this.refreshProgressUi();
   }
 
   private notifyModalState(): void {
@@ -840,11 +893,13 @@ export class HudController {
       }
 
       this.accPasswordEl.value = '';
+      await this.api.loadProgress(this.accountAuthMode === 'login');
       const resolvedHandle = this.api.getHandle();
       this.handleInputEl.value = resolvedHandle;
       this.pvpHandleInputEl.value = resolvedHandle;
       this.callbacks.onHandleChanged(resolvedHandle);
       this.syncAccountUi();
+      this.refreshProgressUi();
       this.closeAccountModal();
       this.showStyleCallout(`WELCOME, @${res.user?.username.toUpperCase()}!`);
     } finally {
@@ -879,6 +934,7 @@ export class HudController {
       this.pvpHandleInputEl.value = profile.handle;
       this.callbacks.onHandleChanged(profile.handle);
       this.syncAccountUi();
+      this.refreshProgressUi();
       this.closeAccountModal();
       this.showStyleCallout('SIGNED OUT (GUEST MODE)');
     } finally {
@@ -1252,29 +1308,155 @@ export class HudController {
   }
 
   async refreshCareerProfile(): Promise<void> {
-    const { profile } = await this.api.loadAuthSession();
+    const { profile, authenticated } = await this.api.loadAuthSession();
+    await this.api.loadProgress(authenticated);
     const resolved = profile.handle || this.api.getHandle();
     this.handleInputEl.value = resolved;
     this.pvpHandleInputEl.value = resolved;
     this.accProfileHandleEl.value = resolved;
     this.syncAccountUi();
+    this.refreshProgressUi();
+  }
+
+  refreshProgressUi(): void {
+    const prog = this.api.getProgress();
+    const mDone = prog.completedMissions.length;
+    const aDone = prog.unlockedAchievements.length;
+    this.btnMissionsEl.textContent = `MISSIONS ${mDone}/${MISSIONS.length}`;
+    this.missionsProgressLabelEl.textContent = `${mDone} / ${MISSIONS.length} MISSIONS COMPLETE`;
+    this.achievementsProgressLabelEl.textContent = `${aDone} / ${ACHIEVEMENTS.length} ACHIEVEMENTS UNLOCKED`;
+    if (this.modalOpen) {
+      if (this.panelMissionsEl.classList.contains('active')) {
+        this.renderMissions();
+      } else if (this.panelAchievementsEl.classList.contains('active')) {
+        this.renderAchievements();
+      }
+    }
+  }
+
+  private renderMissions(): void {
+    const prog = this.api.getProgress();
+    const doneSet = new Set(prog.completedMissions);
+    this.missionsProgressLabelEl.textContent = `${doneSet.size} / ${MISSIONS.length} MISSIONS COMPLETE`;
+    this.missionsListEl.replaceChildren();
+
+    for (let i = 0; i < MISSIONS.length; i++) {
+      const m = MISSIONS[i];
+      const cur = Math.min(m.target, prog.stats[m.stat] || 0);
+      const isDone = doneSet.has(m.id) || cur >= m.target;
+      const pct = Math.max(0, Math.min(100, Math.round((cur / Math.max(1, m.target)) * 100)));
+
+      const card = document.createElement('div');
+      card.className = isDone ? 'prog-card is-done' : 'prog-card';
+
+      const head = document.createElement('div');
+      head.className = 'prog-head';
+      const title = document.createElement('div');
+      title.className = 'prog-title';
+      title.textContent = `${m.order}. ${m.title}`;
+      const badge = document.createElement('span');
+      badge.className = 'prog-badge';
+      badge.textContent = isDone ? 'COMPLETE' : `+${m.rewardXp} XP`;
+      head.append(title, badge);
+
+      const desc = document.createElement('div');
+      desc.className = 'prog-desc';
+      desc.textContent = m.description;
+
+      const barRow = document.createElement('div');
+      barRow.className = 'prog-bar-row';
+      const track = document.createElement('div');
+      track.className = 'prog-track';
+      const fill = document.createElement('div');
+      fill.className = 'prog-fill';
+      fill.style.width = `${pct}%`;
+      track.appendChild(fill);
+      const count = document.createElement('span');
+      count.className = 'prog-count';
+      count.textContent = `${cur.toLocaleString()} / ${m.target.toLocaleString()}`;
+      barRow.append(track, count);
+
+      card.append(head, desc, barRow);
+      this.missionsListEl.appendChild(card);
+    }
+  }
+
+  private renderAchievements(): void {
+    const prog = this.api.getProgress();
+    const doneSet = new Set(prog.unlockedAchievements);
+    this.achievementsProgressLabelEl.textContent = `${doneSet.size} / ${ACHIEVEMENTS.length} ACHIEVEMENTS UNLOCKED`;
+    this.achievementsListEl.replaceChildren();
+
+    for (let i = 0; i < ACHIEVEMENTS.length; i++) {
+      const a = ACHIEVEMENTS[i];
+      const cur = Math.min(a.target, prog.stats[a.stat] || 0);
+      const isDone = doneSet.has(a.id) || cur >= a.target;
+      const pct = Math.max(0, Math.min(100, Math.round((cur / Math.max(1, a.target)) * 100)));
+
+      const card = document.createElement('div');
+      card.className = isDone ? 'prog-card is-ach is-done' : 'prog-card is-ach';
+
+      const head = document.createElement('div');
+      head.className = 'prog-head';
+      const title = document.createElement('div');
+      title.className = 'prog-title';
+      title.textContent = `${a.icon} ${a.title}`;
+      const badge = document.createElement('span');
+      badge.className = 'prog-badge';
+      badge.textContent = isDone ? 'UNLOCKED' : `${a.category.toUpperCase()} · +${a.rewardXp} XP`;
+      head.append(title, badge);
+
+      const desc = document.createElement('div');
+      desc.className = 'prog-desc';
+      desc.textContent = a.description;
+
+      const barRow = document.createElement('div');
+      barRow.className = 'prog-bar-row';
+      const track = document.createElement('div');
+      track.className = 'prog-track';
+      const fill = document.createElement('div');
+      fill.className = 'prog-fill';
+      fill.style.width = `${pct}%`;
+      track.appendChild(fill);
+      const count = document.createElement('span');
+      count.className = 'prog-count';
+      count.textContent = `${cur.toLocaleString()} / ${a.target.toLocaleString()}`;
+      barRow.append(track, count);
+
+      card.append(head, desc, barRow);
+      this.achievementsListEl.appendChild(card);
+    }
   }
 
   private showStyleCallout(text: string): void {
     this.styleCalloutEl.textContent = text;
     this.styleCalloutEl.classList.add('visible');
-    this.styleCalloutTimer = 1.15;
+    this.styleCalloutTimer = 1.65;
   }
 
-  private switchTab(tab: 'summary' | 'leaderboard'): void {
-    const isSummary = tab === 'summary';
-    this.tabSummaryEl.classList.toggle('active', isSummary);
-    this.tabLeaderboardEl.classList.toggle('active', !isSummary);
-    this.panelSummaryEl.classList.toggle('active', isSummary);
-    this.panelLeaderboardEl.classList.toggle('active', !isSummary);
+  private switchTab(tab: 'summary' | 'leaderboard' | 'missions' | 'achievements'): void {
+    this.tabSummaryEl.classList.toggle('active', tab === 'summary');
+    this.tabLeaderboardEl.classList.toggle('active', tab === 'leaderboard');
+    this.tabMissionsEl.classList.toggle('active', tab === 'missions');
+    this.tabAchievementsEl.classList.toggle('active', tab === 'achievements');
+    this.panelSummaryEl.classList.toggle('active', tab === 'summary');
+    this.panelLeaderboardEl.classList.toggle('active', tab === 'leaderboard');
+    this.panelMissionsEl.classList.toggle('active', tab === 'missions');
+    this.panelAchievementsEl.classList.toggle('active', tab === 'achievements');
   }
 
-  private openModal(tab: 'summary' | 'leaderboard', sim: Simulation): void {
+  private switchScoreboardSub(sub: 'runs' | 'career' | 'pvp'): void {
+    this.activeScoreboardSub = sub;
+    this.sbSubRunsEl.classList.toggle('active', sub === 'runs');
+    this.sbSubCareerEl.classList.toggle('active', sub === 'career');
+    this.sbSubPvpEl.classList.toggle('active', sub === 'pvp');
+    this.renderScoreboardCurrentSub();
+  }
+
+  private openModal(
+    tab: 'summary' | 'leaderboard' | 'missions' | 'achievements',
+    sim: Simulation
+  ): void {
     if (this.pvpModalOpen) {
       this.closePvpModal();
     }
@@ -1288,6 +1470,10 @@ export class HudController {
     this.switchTab(tab);
     if (tab === 'leaderboard') {
       void this.refreshLeaderboard();
+    } else if (tab === 'missions') {
+      this.renderMissions();
+    } else if (tab === 'achievements') {
+      this.renderAchievements();
     }
   }
 
@@ -1372,32 +1558,138 @@ export class HudController {
   }
 
   async refreshLeaderboard(): Promise<void> {
-    this.lbStatusEl.textContent = 'LOADING TOP 25...';
-    const { entries, offline } = await this.api.loadLeaderboard();
+    this.lbStatusEl.textContent = 'LOADING SCOREBOARD...';
+    const { scoreboard, offline } = await this.api.loadScoreboard();
+    this.cachedScoreboard = scoreboard;
+    this.scoreboardOffline = offline;
+    this.renderScoreboardCurrentSub();
+  }
 
+  private renderScoreboardCurrentSub(): void {
     this.lbListEl.replaceChildren();
-    if (offline) {
+    if (this.scoreboardOffline) {
       this.lbStatusEl.textContent = 'OFFLINE (RUN WRANGLER DEV FOR D1)';
       const empty = document.createElement('div');
       empty.className = 'lb-empty';
       empty.textContent =
-        'Leaderboard API unreachable in standalone mode. Run `npm run cf:dev` or deploy to Cloudflare Workers + D1.';
+        'Scoreboard API unreachable in standalone mode. Deploy to Cloudflare Workers + D1.';
       this.lbListEl.appendChild(empty);
       return;
     }
 
-    this.lbStatusEl.textContent = `GLOBAL TOP ${entries.length || 25}`;
-    if (entries.length === 0) {
+    if (this.activeScoreboardSub === 'runs') {
+      const entries = this.cachedScoreboard.topRuns;
+      this.lbStatusEl.textContent = `TOP ${entries.length || 25} SINGLE-RUN SCORES`;
+      if (entries.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'lb-empty';
+        empty.textContent = 'No runs recorded yet. Smash a city to claim #1!';
+        this.lbListEl.appendChild(empty);
+        return;
+      }
+      for (let i = 0; i < entries.length; i++) {
+        this.lbListEl.appendChild(this.createLeaderboardRow(entries[i], i + 1));
+      }
+      return;
+    }
+
+    if (this.activeScoreboardSub === 'career') {
+      const entries = this.cachedScoreboard.topCareer;
+      this.lbStatusEl.textContent = `TOP ${entries.length || 25} CAREER LEGENDS`;
+      if (entries.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'lb-empty';
+        empty.textContent = 'No career profiles yet. Play a run or sign up to rank!';
+        this.lbListEl.appendChild(empty);
+        return;
+      }
+      for (let i = 0; i < entries.length; i++) {
+        this.lbListEl.appendChild(this.createCareerRow(entries[i], i + 1));
+      }
+      return;
+    }
+
+    const pvpEntries = this.cachedScoreboard.topPvp;
+    this.lbStatusEl.textContent = `TOP ${pvpEntries.length || 25} PVP CHAMPIONS`;
+    if (pvpEntries.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'lb-empty';
-      empty.textContent = 'No runs recorded yet. Smash a city to claim #1!';
+      empty.textContent = 'No PvP KOs recorded yet. Jump into PVP 2-4P to claim #1!';
       this.lbListEl.appendChild(empty);
       return;
     }
-
-    for (let i = 0; i < entries.length; i++) {
-      this.lbListEl.appendChild(this.createLeaderboardRow(entries[i], i + 1));
+    for (let i = 0; i < pvpEntries.length; i++) {
+      this.lbListEl.appendChild(this.createPvpScoreRow(pvpEntries[i], i + 1));
     }
+  }
+
+  private createHeroNameEl(handle: string, username?: string | null): HTMLDivElement {
+    const nameEl = document.createElement('div');
+    nameEl.className = 'lb-name';
+    nameEl.textContent = handle;
+    if (username) {
+      const badge = document.createElement('span');
+      badge.className = 'lb-verified';
+      badge.textContent = `@${username}`;
+      nameEl.appendChild(badge);
+    }
+    return nameEl;
+  }
+
+  private createCareerRow(entry: ScoreboardCareerEntry, rank: number): HTMLDivElement {
+    const row = document.createElement('div');
+    row.className = entry.player_id === this.api.playerId ? 'lb-row is-me' : 'lb-row';
+
+    const rankEl = document.createElement('div');
+    rankEl.className = 'lb-rank';
+    rankEl.textContent = `#${rank}`;
+
+    const heroEl = document.createElement('div');
+    heroEl.className = 'lb-hero';
+    const nameEl = this.createHeroNameEl(entry.handle, entry.username);
+    const metaEl = document.createElement('div');
+    metaEl.className = 'lb-meta';
+    metaEl.textContent = `LV.${entry.level} · ${entry.missions_completed}/10 M · ${entry.achievements_unlocked}/20 🏆`;
+    heroEl.append(nameEl, metaEl);
+
+    const scoreEl = document.createElement('div');
+    scoreEl.className = 'lb-score';
+    scoreEl.textContent = `${entry.total_xp.toLocaleString()} XP`;
+
+    const bestEl = document.createElement('div');
+    bestEl.className = 'lb-meta';
+    bestEl.textContent = `BEST ${entry.best_score.toLocaleString()}`;
+
+    row.append(rankEl, heroEl, scoreEl, bestEl);
+    return row;
+  }
+
+  private createPvpScoreRow(entry: ScoreboardPvpEntry, rank: number): HTMLDivElement {
+    const row = document.createElement('div');
+    row.className = entry.player_id === this.api.playerId ? 'lb-row is-me' : 'lb-row';
+
+    const rankEl = document.createElement('div');
+    rankEl.className = 'lb-rank';
+    rankEl.textContent = `#${rank}`;
+
+    const heroEl = document.createElement('div');
+    heroEl.className = 'lb-hero';
+    const nameEl = this.createHeroNameEl(entry.handle, entry.username);
+    const metaEl = document.createElement('div');
+    metaEl.className = 'lb-meta';
+    metaEl.textContent = `${entry.missions_completed}/10 missions · ${entry.achievements_unlocked}/20 trophies`;
+    heroEl.append(nameEl, metaEl);
+
+    const scoreEl = document.createElement('div');
+    scoreEl.className = 'lb-score';
+    scoreEl.textContent = `${entry.pvp_wins}W`;
+
+    const koEl = document.createElement('div');
+    koEl.className = 'lb-meta';
+    koEl.textContent = `${entry.pvp_kos} KOs`;
+
+    row.append(rankEl, heroEl, scoreEl, koEl);
+    return row;
   }
 
   private createLeaderboardRow(entry: LeaderboardEntry, rank: number): HTMLDivElement {
@@ -1411,9 +1703,7 @@ export class HudController {
     const heroEl = document.createElement('div');
     heroEl.className = 'lb-hero';
 
-    const nameEl = document.createElement('div');
-    nameEl.className = 'lb-name';
-    nameEl.textContent = entry.handle;
+    const nameEl = this.createHeroNameEl(entry.handle, entry.username);
 
     const metaEl = document.createElement('div');
     metaEl.className = 'lb-meta';

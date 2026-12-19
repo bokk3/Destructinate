@@ -11,6 +11,7 @@ import { PvpNetworkManager } from './net/PvpNetworkManager';
 import type { PvpPlayerPosePacket, PvpRosterPlayer } from './net/PvpProtocol';
 import { GameRenderer } from './render/GameRenderer';
 import { PerformanceScaler } from './render/PerformanceScaler';
+import { evaluateProgressUnlocks } from './shared/missionsAndAchievements';
 import { CellKind } from './sim/CityTypes';
 import { Simulation } from './sim/Simulation';
 import type { DestructionEvent, HeroActionEvent, PlayerCommand } from './sim/protocol';
@@ -129,8 +130,41 @@ function main(): void {
   let hitStopMs = 0;
   let accumulator = 0;
   let poseSendAccum = 0;
+  let progressSyncAccum = 0;
+  let progressDirty = false;
+  let prevTrackedXp = 0;
+  let prevTrackedAmmo = sim.state.player.ammo;
   let wasLocalKo = false;
   let latestRoster: PvpRosterPlayer[] = [];
+
+  const checkProgressUnlocks = (forceSync = false): void => {
+    const prog = api.getProgress();
+    const res = evaluateProgressUnlocks(prog);
+    if (res.newlyCompletedMissions.length > 0 || res.newlyUnlockedAchievements.length > 0) {
+      if (res.bonusXp > 0) {
+        sim.grantCombatXp(res.bonusXp, 2);
+        prevTrackedXp = sim.state.player.xp;
+      }
+      if (res.newlyCompletedMissions.length > 0) {
+        const m = res.newlyCompletedMissions[0];
+        hud.showPublicToast(`MISSION COMPLETE: ${m.title.toUpperCase()} (+${m.rewardXp} XP)`);
+      } else {
+        const a = res.newlyUnlockedAchievements[0];
+        hud.showPublicToast(`${a.icon} ACHIEVEMENT: ${a.title.toUpperCase()}!`);
+      }
+      hud.refreshProgressUi();
+      api.saveLocalProgress(prog);
+      progressDirty = false;
+      progressSyncAccum = 0;
+      void api.syncProgressToServer();
+    } else if (forceSync) {
+      api.saveLocalProgress(prog);
+      hud.refreshProgressUi();
+      progressDirty = false;
+      progressSyncAccum = 0;
+      void api.syncProgressToServer();
+    }
+  };
 
   const outboundPose: PvpPlayerPosePacket = {
     id: '',
@@ -409,6 +443,9 @@ function main(): void {
           if (msg.attackerId === pvp.localPeerId) {
             sim.grantCombatXp(120, 2);
             sound.playPvpHit(false, msg.newHp <= 0);
+            api.getProgress().stats.pvpHits += 1;
+            progressDirty = true;
+            checkProgressUnlocks();
           }
         }
 
@@ -440,6 +477,8 @@ function main(): void {
         hud.showPublicToast(`${msg.attackerName} KO'd ${msg.targetName}!`);
         if (msg.attackerId === pvp.localPeerId) {
           sim.grantCombatXp(400, 5);
+          api.getProgress().stats.pvpKos += 1;
+          checkProgressUnlocks(true);
         }
       },
       onPvpRespawn: (msg) => {
@@ -475,6 +514,10 @@ function main(): void {
         });
       },
       onMatchOver: (msg) => {
+        if (msg.winnerId === pvp.localPeerId) {
+          api.getProgress().stats.pvpWins += 1;
+          checkProgressUnlocks(true);
+        }
         hud.showPvpVictory(msg.winnerName, msg.winnerSlot, msg.roster, pvp.role === 'HOST');
       },
       onRematch: (msg) => {
@@ -742,6 +785,80 @@ function main(): void {
     const speed3d = Math.hypot(p.vel[0], p.vel[1], p.vel[2]);
     sound.updateFrame(speed3d, p.jumpCharge, p.grounded, p.combo, p.overdriveTimer > 0);
     sound.processEvents(sim, frameDestructionEvents, frameActionEvents);
+
+    // Track real-time career stats for 10 Missions & 20 Achievements (zero allocations)
+    const stats = api.getProgress().stats;
+    let frameStatChanged = false;
+    const localId = p.actorId;
+    for (let i = 0; i < frameDestructionEvents.length; i++) {
+      const ev = frameDestructionEvents[i];
+      if (ev.actorId !== localId) continue;
+      stats.cellsDestroyed += 1;
+      frameStatChanged = true;
+      const kind = sim.city.kind[ev.cellId];
+      if (kind === CellKind.Glass) stats.windowsShattered += 1;
+      else if (kind === CellKind.Car) stats.carsLaunched += 1;
+      else if (kind === CellKind.Hydrant) stats.hydrantsBurst += 1;
+      else if (kind === CellKind.Generator) stats.generatorsDetonated += 1;
+    }
+    for (let i = 0; i < frameActionEvents.length; i++) {
+      const ev = frameActionEvents[i];
+      if (ev.actorId !== localId) continue;
+      frameStatChanged = true;
+      if (ev.type === 'punch') stats.punchesLanded += 1;
+      else if (ev.type === 'slam' && ev.power >= 0.85) stats.slamsLanded += 1;
+      else if (ev.type === 'wallkick') stats.wallKicks += 1;
+      else if (ev.type === 'dash') stats.dashesUsed += 1;
+      else if (ev.type === 'hypernova') stats.hypernovasUsed += 1;
+      else if (ev.type === 'building_collapse') {
+        stats.buildingsCollapsed += Math.max(1, Math.round(ev.power || 1));
+      } else if (ev.type === 'bounty_collapse') {
+        stats.bountiesCollapsed += 1;
+      } else if (ev.type === 'jackpot') {
+        stats.vaultTrucksHit += Math.max(1, Math.round(ev.power || 1));
+      }
+    }
+    if (p.ammo < prevTrackedAmmo) {
+      stats.shotsFired += prevTrackedAmmo - p.ammo;
+      frameStatChanged = true;
+    }
+    prevTrackedAmmo = p.ammo;
+    if (p.combo > stats.bestCombo) {
+      stats.bestCombo = p.combo;
+      frameStatChanged = true;
+    }
+    if (p.score > stats.bestRunScore) {
+      stats.bestRunScore = p.score;
+      frameStatChanged = true;
+    }
+    if (p.level > stats.bestRunLevel) {
+      stats.bestRunLevel = p.level;
+      frameStatChanged = true;
+    }
+    const alt = Math.floor(p.pos[1]);
+    if (alt > stats.maxAltitude) {
+      stats.maxAltitude = alt;
+      frameStatChanged = true;
+    }
+    if (p.xp > prevTrackedXp) {
+      stats.totalXpEarned += p.xp - prevTrackedXp;
+      prevTrackedXp = p.xp;
+      frameStatChanged = true;
+    } else if (p.xp < prevTrackedXp) {
+      prevTrackedXp = p.xp;
+    }
+    if (frameStatChanged) {
+      progressDirty = true;
+      checkProgressUnlocks();
+    }
+    if (progressDirty) {
+      progressSyncAccum += rawDtSec;
+      if (progressSyncAccum >= 6.0) {
+        progressSyncAccum = 0;
+        progressDirty = false;
+        void api.syncProgressToServer();
+      }
+    }
 
     input.syncHud(p);
     hud.update(

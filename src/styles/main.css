@@ -1971,3 +1971,167 @@ body {
   color: #ffffff;
   letter-spacing: 0.03em;
 }
+
+/* =========================================
+ * Scoreboard Sub-Tabs, 10 Missions & 20 Achievements
+ * ========================================= */
+
+.hud-pill-btn.hud-missions-btn {
+  border-color: rgba(168, 85, 247, 0.72);
+  color: #e9d5ff;
+  font-weight: 900;
+}
+
+.modal-tabs-4 {
+  gap: 3px;
+  padding: 3px;
+}
+
+.modal-tabs-4 .modal-tab {
+  padding: 6px 9px;
+  font-size: 10px;
+}
+
+#run-summary-card {
+  width: min(95vw, 470px);
+}
+
+.sb-subtabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  margin-bottom: 10px;
+}
+
+.sb-subtab {
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #94a3b8;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+}
+
+.sb-subtab.active {
+  background: rgba(250, 204, 21, 0.18);
+  border-color: rgba(250, 204, 21, 0.75);
+  color: #fde047;
+}
+
+.lb-verified {
+  margin-left: 5px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #34d399;
+}
+
+.prog-scroll {
+  max-height: 360px;
+}
+
+.prog-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.prog-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  text-align: left;
+}
+
+.prog-card.is-done {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.55);
+}
+
+.prog-card.is-ach.is-done {
+  background: rgba(250, 204, 21, 0.13);
+  border-color: rgba(250, 204, 21, 0.62);
+}
+
+.prog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prog-title {
+  font-size: 12px;
+  font-weight: 900;
+  color: #f8fafc;
+}
+
+.prog-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  white-space: nowrap;
+}
+
+.prog-card.is-done .prog-badge {
+  background: rgba(52, 211, 153, 0.24);
+  color: #6ee7b7;
+}
+
+.prog-card.is-ach.is-done .prog-badge {
+  background: rgba(250, 204, 21, 0.24);
+  color: #fde047;
+}
+
+.prog-desc {
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+
+.prog-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.prog-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.prog-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8, #a855f7);
+}
+
+.prog-card.is-done .prog-fill {
+  background: linear-gradient(90deg, #10b981, #34d399);
+}
+
+.prog-card.is-ach.is-done .prog-fill {
+  background: linear-gradient(90deg, #f59e0b, #facc15);
+}
+
+.prog-count {
+  font-size: 10px;
+  font-weight: 800;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

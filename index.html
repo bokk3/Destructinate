@@ -88,7 +88,10 @@
           <button id="btn-mode" class="hud-pill-btn" type="button">BLITZ</button>
           <button id="btn-new-city" class="hud-pill-btn" type="button">NEW CITY</button>
           <button id="btn-leaderboard" class="hud-pill-btn hud-trophy-btn" type="button">
-            TOP 25
+            SCOREBOARD
+          </button>
+          <button id="btn-missions" class="hud-pill-btn hud-missions-btn" type="button">
+            MISSIONS 0/10
           </button>
           <button id="btn-music" class="hud-pill-btn" type="button">MUSIC</button>
           <button id="btn-mute" class="hud-pill-btn" type="button">SFX</button>
@@ -113,15 +116,21 @@
         <div class="levelup-sub">+PUNCH RADIUS · +SUPER JUMP · +KNOCKBACK · +SPEED</div>
       </div>
 
-      <!-- Run Summary + Career Profile + Top 25 Leaderboard Modal -->
-      <div id="run-summary-card" role="dialog" aria-modal="true" aria-label="Score and Leaderboard">
+      <!-- Run Summary + Scoreboard + 10 Missions + 20 Achievements Modal -->
+      <div id="run-summary-card" role="dialog" aria-modal="true" aria-label="Scoreboard, Missions and Achievements">
         <div class="modal-header">
-          <div class="modal-tabs" role="tablist">
+          <div class="modal-tabs modal-tabs-4" role="tablist">
             <button id="tab-summary" class="modal-tab active" type="button" role="tab">
               SUMMARY
             </button>
             <button id="tab-leaderboard" class="modal-tab" type="button" role="tab">
-              TOP 25
+              SCORES
+            </button>
+            <button id="tab-missions" class="modal-tab" type="button" role="tab">
+              MISSIONS
+            </button>
+            <button id="tab-achievements" class="modal-tab" type="button" role="tab">
+              TROPHIES
             </button>
           </div>
           <button id="btn-close-modal" class="modal-close-btn" type="button" aria-label="Close">
@@ -187,12 +196,41 @@
         </div>
 
         <div id="tab-panel-leaderboard" class="modal-panel">
+          <div class="sb-subtabs" role="tablist">
+            <button id="sb-sub-runs" class="sb-subtab active" type="button" role="tab">
+              TOP RUNS
+            </button>
+            <button id="sb-sub-career" class="sb-subtab" type="button" role="tab">
+              CAREER XP
+            </button>
+            <button id="sb-sub-pvp" class="sb-subtab" type="button" role="tab">
+              PVP KOs
+            </button>
+          </div>
           <div class="lb-toolbar">
-            <span id="leaderboard-status" class="lb-status">GLOBAL TOP 25</span>
+            <span id="leaderboard-status" class="lb-status">GLOBAL SCOREBOARD</span>
             <button id="btn-refresh-lb" class="lb-refresh-btn" type="button">REFRESH</button>
           </div>
           <div id="leaderboard-scroll" class="lb-scroll allow-touch-scroll">
             <div id="leaderboard-list" class="lb-list"></div>
+          </div>
+        </div>
+
+        <div id="tab-panel-missions" class="modal-panel">
+          <div class="lb-toolbar">
+            <span id="missions-progress-label" class="lb-status">0 / 10 MISSIONS COMPLETE</span>
+          </div>
+          <div id="missions-scroll" class="lb-scroll prog-scroll allow-touch-scroll">
+            <div id="missions-list" class="prog-list"></div>
+          </div>
+        </div>
+
+        <div id="tab-panel-achievements" class="modal-panel">
+          <div class="lb-toolbar">
+            <span id="achievements-progress-label" class="lb-status">0 / 20 ACHIEVEMENTS UNLOCKED</span>
+          </div>
+          <div id="achievements-scroll" class="lb-scroll prog-scroll allow-touch-scroll">
+            <div id="achievements-list" class="prog-list"></div>
           </div>
         </div>
       </div>

@@ -1,4 +1,13 @@
 import { levelFromXp } from '../sim/progression';
+import {
+  createEmptyCareerStats,
+  evaluateProgressUnlocks,
+  mergeCareerStats,
+  sanitizeCareerStats,
+  VALID_ACHIEVEMENT_IDS,
+  VALID_MISSION_IDS,
+  type PlayerProgressState,
+} from '../shared/missionsAndAchievements';
 
 export interface PlayerProfile {
   id: string;
@@ -27,11 +36,39 @@ export interface LeaderboardEntry {
   id: string;
   player_id: string;
   handle: string;
+  username?: string | null;
   seed: number;
   score: number;
   max_combo: number;
   buildings_collapsed: number;
   created_at: number;
+}
+
+export interface ScoreboardCareerEntry {
+  player_id: string;
+  handle: string;
+  username?: string | null;
+  level: number;
+  total_xp: number;
+  best_score: number;
+  missions_completed: number;
+  achievements_unlocked: number;
+}
+
+export interface ScoreboardPvpEntry {
+  player_id: string;
+  handle: string;
+  username?: string | null;
+  pvp_wins: number;
+  pvp_kos: number;
+  missions_completed: number;
+  achievements_unlocked: number;
+}
+
+export interface ScoreboardPayload {
+  topRuns: LeaderboardEntry[];
+  topCareer: ScoreboardCareerEntry[];
+  topPvp: ScoreboardPvpEntry[];
 }
 
 export interface ScoreSubmitPayload {
@@ -56,6 +93,7 @@ export interface ScoreSubmitResult {
 const STORAGE_PLAYER_ID = 'destructinate_player_id';
 const STORAGE_HANDLE = 'destructinate_handle';
 const STORAGE_PROFILE_CACHE = 'destructinate_profile_cache';
+const STORAGE_PROGRESS_CACHE = 'destructinate_progress_cache';
 
 export function generateSafeId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -85,12 +123,62 @@ export class ApiClient {
   playerId: string;
   private handle: string;
   private profile: PlayerProfile;
+  private progress: PlayerProgressState;
   private authUser: AuthUser | null = null;
 
   constructor() {
     this.playerId = this.loadOrCreatePlayerId();
     this.handle = this.loadOrCreateHandle();
     this.profile = this.loadCachedProfile();
+    this.progress = this.loadCachedProgress();
+  }
+
+  private loadCachedProgress(): PlayerProgressState {
+    try {
+      const raw = localStorage.getItem(STORAGE_PROGRESS_CACHE);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PlayerProgressState>;
+        const state: PlayerProgressState = {
+          stats: sanitizeCareerStats(parsed.stats),
+          completedMissions: Array.isArray(parsed.completedMissions)
+            ? parsed.completedMissions.filter((id): id is string => VALID_MISSION_IDS.has(id))
+            : [],
+          unlockedAchievements: Array.isArray(parsed.unlockedAchievements)
+            ? parsed.unlockedAchievements.filter((id): id is string => VALID_ACHIEVEMENT_IDS.has(id))
+            : [],
+        };
+        evaluateProgressUnlocks(state);
+        return state;
+      }
+    } catch {
+      // Ignore corrupt storage
+    }
+    return {
+      stats: createEmptyCareerStats(),
+      completedMissions: [],
+      unlockedAchievements: [],
+    };
+  }
+
+  saveLocalProgress(next: PlayerProgressState): void {
+    this.progress = next;
+    try {
+      localStorage.setItem(STORAGE_PROGRESS_CACHE, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }
+
+  getProgress(): PlayerProgressState {
+    return this.progress;
+  }
+
+  resetLocalProgress(): void {
+    this.saveLocalProgress({
+      stats: createEmptyCareerStats(),
+      completedMissions: [],
+      unlockedAchievements: [],
+    });
   }
 
   getAuthUser(): AuthUser | null {
@@ -336,6 +424,7 @@ export class ApiClient {
       best_score: 0,
       created_at: 0,
     };
+    this.resetLocalProgress();
     try {
       localStorage.setItem(STORAGE_PLAYER_ID, this.playerId);
       localStorage.setItem(STORAGE_HANDLE, this.handle);
@@ -447,6 +536,116 @@ export class ApiClient {
         rank: null,
         isNewBest,
         profile: fallback,
+        offline: true,
+      };
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  async loadProgress(replaceLocal = false): Promise<{ progress: PlayerProgressState; offline: boolean }> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4000);
+    try {
+      const res = await fetch(`/api/progress/${encodeURIComponent(this.playerId)}`, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as {
+        progress: PlayerProgressState;
+        persisted: boolean;
+      };
+      if (data.progress) {
+        const remoteStats = sanitizeCareerStats(data.progress.stats);
+        const merged: PlayerProgressState = replaceLocal
+          ? {
+              stats: remoteStats,
+              completedMissions: [...(data.progress.completedMissions ?? [])],
+              unlockedAchievements: [...(data.progress.unlockedAchievements ?? [])],
+            }
+          : {
+              stats: mergeCareerStats(this.progress.stats, remoteStats),
+              completedMissions: Array.from(
+                new Set([
+                  ...this.progress.completedMissions,
+                  ...(data.progress.completedMissions ?? []),
+                ])
+              ),
+              unlockedAchievements: Array.from(
+                new Set([
+                  ...this.progress.unlockedAchievements,
+                  ...(data.progress.unlockedAchievements ?? []),
+                ])
+              ),
+            };
+        evaluateProgressUnlocks(merged);
+        this.saveLocalProgress(merged);
+      }
+      return { progress: this.progress, offline: false };
+    } catch {
+      return { progress: this.progress, offline: true };
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  async syncProgressToServer(): Promise<{ progress: PlayerProgressState; offline: boolean }> {
+    this.saveLocalProgress(this.progress);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4500);
+    try {
+      const res = await fetch('/api/progress', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          playerId: this.playerId,
+          handle: this.handle,
+          stats: this.progress.stats,
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as { progress?: PlayerProgressState };
+      if (data.progress) {
+        this.saveLocalProgress({
+          stats: sanitizeCareerStats(data.progress.stats),
+          completedMissions: data.progress.completedMissions ?? [],
+          unlockedAchievements: data.progress.unlockedAchievements ?? [],
+        });
+      }
+      return { progress: this.progress, offline: false };
+    } catch {
+      return { progress: this.progress, offline: true };
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  async loadScoreboard(): Promise<{ scoreboard: ScoreboardPayload; offline: boolean }> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4000);
+    try {
+      const res = await fetch('/api/scoreboard', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as Partial<ScoreboardPayload>;
+      return {
+        scoreboard: {
+          topRuns: data.topRuns ?? [],
+          topCareer: data.topCareer ?? [],
+          topPvp: data.topPvp ?? [],
+        },
+        offline: false,
+      };
+    } catch {
+      return {
+        scoreboard: { topRuns: [], topCareer: [], topPvp: [] },
         offline: true,
       };
     } finally {

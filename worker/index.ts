@@ -3,6 +3,15 @@ import type {
   DurableObjectState,
   KVNamespace,
 } from '@cloudflare/workers-types';
+import {
+  createEmptyCareerStats,
+  evaluateProgressUnlocks,
+  mergeCareerStats,
+  sanitizeCareerStats,
+  VALID_ACHIEVEMENT_IDS,
+  VALID_MISSION_IDS,
+  type PlayerCareerStats,
+} from '../src/shared/missionsAndAchievements';
 
 interface DomDurableObjectNamespace {
   idFromName(name: string): unknown;
@@ -110,8 +119,11 @@ const ALLOWED_TARGET_KOS = [3, 5, 10];
 
 let memCacheJson: string | null = null;
 let memCacheExpiresAt = 0;
+let scoreboardCacheJson: string | null = null;
+let scoreboardCacheExpiresAt = 0;
 let pvpSchemaReady = false;
 let authSchemaReady = false;
+let progressSchemaReady = false;
 const activePeers = new Map<string, PeerPresence>();
 const authRateLimiter = new Map<string, number[]>();
 
@@ -568,6 +580,8 @@ async function handleAuthUpdateHandle(request: Request, env: Env): Promise<Respo
 
   memCacheJson = null;
   memCacheExpiresAt = 0;
+  scoreboardCacheJson = null;
+  scoreboardCacheExpiresAt = 0;
   if (env.LEADERBOARD_KV) {
     await env.LEADERBOARD_KV.delete(LEADERBOARD_CACHE_KEY);
   }
@@ -906,6 +920,8 @@ async function handlePostScore(request: Request, env: Env): Promise<Response> {
 
   memCacheJson = null;
   memCacheExpiresAt = 0;
+  scoreboardCacheJson = null;
+  scoreboardCacheExpiresAt = 0;
   if (env.LEADERBOARD_KV) {
     await env.LEADERBOARD_KV.delete(LEADERBOARD_CACHE_KEY);
   }
@@ -998,6 +1014,324 @@ async function handleGetProfile(playerId: string, env: Env): Promise<Response> {
   }
 
   return jsonResponse({ profile: row, persisted: true });
+}
+
+interface ProgressRow {
+  player_id: string;
+  stats_json: string;
+  completed_missions_json: string;
+  unlocked_achievements_json: string;
+  missions_completed: number;
+  achievements_unlocked: number;
+  pvp_kos: number;
+  pvp_wins: number;
+  updated_at: number;
+}
+
+interface ScoreboardRunRow {
+  id: string;
+  player_id: string;
+  handle: string;
+  username: string | null;
+  seed: number;
+  score: number;
+  max_combo: number;
+  buildings_collapsed: number;
+  created_at: number;
+}
+
+interface ScoreboardCareerRow {
+  player_id: string;
+  handle: string;
+  username: string | null;
+  level: number;
+  total_xp: number;
+  best_score: number;
+  missions_completed: number;
+  achievements_unlocked: number;
+}
+
+interface ScoreboardPvpRow {
+  player_id: string;
+  handle: string;
+  username: string | null;
+  pvp_wins: number;
+  pvp_kos: number;
+  missions_completed: number;
+  achievements_unlocked: number;
+}
+
+async function ensureProgressTable(db: D1Database): Promise<void> {
+  if (progressSchemaReady) return;
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS player_progress (
+        player_id TEXT PRIMARY KEY,
+        stats_json TEXT NOT NULL DEFAULT '{}',
+        completed_missions_json TEXT NOT NULL DEFAULT '[]',
+        unlocked_achievements_json TEXT NOT NULL DEFAULT '[]',
+        missions_completed INTEGER NOT NULL DEFAULT 0,
+        achievements_unlocked INTEGER NOT NULL DEFAULT 0,
+        pvp_kos INTEGER NOT NULL DEFAULT 0,
+        pvp_wins INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      )`
+    )
+    .run();
+  await db
+    .prepare(
+      'CREATE INDEX IF NOT EXISTS idx_progress_pvp ON player_progress(pvp_wins DESC, pvp_kos DESC, updated_at ASC)'
+    )
+    .run();
+  progressSchemaReady = true;
+}
+
+function parseIdList(jsonStr: string | undefined, allowSet: Set<string>): string[] {
+  if (!jsonStr) return [];
+  try {
+    const arr = JSON.parse(jsonStr) as unknown;
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (let i = 0; i < arr.length; i++) {
+      const id = arr[i];
+      if (typeof id === 'string' && allowSet.has(id) && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function handleGetProgress(
+  playerId: string,
+  request: Request,
+  env: Env
+): Promise<Response> {
+  const session = await resolveSession(request, env);
+  const resolvedId = session ? session.user.playerId : playerId;
+  if (!ID_PATTERN.test(resolvedId)) {
+    return jsonResponse({ error: 'Invalid player id' }, 400);
+  }
+
+  await ensureProgressTable(env.DB);
+  const row = await env.DB.prepare(
+    `SELECT player_id, stats_json, completed_missions_json, unlocked_achievements_json,
+            missions_completed, achievements_unlocked, pvp_kos, pvp_wins, updated_at
+     FROM player_progress
+     WHERE player_id = ?`
+  )
+    .bind(resolvedId)
+    .first<ProgressRow>();
+
+  if (!row) {
+    return jsonResponse({
+      progress: {
+        stats: createEmptyCareerStats(),
+        completedMissions: [],
+        unlockedAchievements: [],
+      },
+      persisted: false,
+    });
+  }
+
+  let parsedStats: PlayerCareerStats = createEmptyCareerStats();
+  try {
+    parsedStats = sanitizeCareerStats(JSON.parse(row.stats_json));
+  } catch {
+    // ignore corrupt json
+  }
+  const completedMissions = parseIdList(row.completed_missions_json, VALID_MISSION_IDS);
+  const unlockedAchievements = parseIdList(row.unlocked_achievements_json, VALID_ACHIEVEMENT_IDS);
+
+  return jsonResponse({
+    progress: {
+      stats: parsedStats,
+      completedMissions,
+      unlockedAchievements,
+    },
+    persisted: true,
+  });
+}
+
+async function handlePostProgress(request: Request, env: Env): Promise<Response> {
+  let body: {
+    playerId?: unknown;
+    handle?: unknown;
+    stats?: unknown;
+  };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return jsonResponse({ error: 'Invalid JSON body' }, 400);
+  }
+
+  const session = await resolveSession(request, env);
+  let targetPlayerId: string;
+  if (session) {
+    targetPlayerId = session.user.playerId;
+  } else {
+    if (typeof body?.playerId !== 'string' || !ID_PATTERN.test(body.playerId)) {
+      return jsonResponse({ error: 'Invalid playerId' }, 400);
+    }
+    await ensureAuthTables(env.DB);
+    const owned = await env.DB.prepare('SELECT id FROM accounts WHERE player_id = ?')
+      .bind(body.playerId)
+      .first<{ id: string }>();
+    if (owned) {
+      return jsonResponse({ error: 'Sign in required to update this account progress' }, 401);
+    }
+    targetPlayerId = body.playerId;
+  }
+
+  await ensureProgressTable(env.DB);
+  const incomingStats = sanitizeCareerStats(body?.stats);
+
+  const existing = await env.DB.prepare(
+    `SELECT player_id, stats_json, completed_missions_json, unlocked_achievements_json,
+            missions_completed, achievements_unlocked, pvp_kos, pvp_wins, updated_at
+     FROM player_progress WHERE player_id = ?`
+  )
+    .bind(targetPlayerId)
+    .first<ProgressRow>();
+
+  let prevStats = createEmptyCareerStats();
+  if (existing) {
+    try {
+      prevStats = sanitizeCareerStats(JSON.parse(existing.stats_json));
+    } catch {
+      prevStats = createEmptyCareerStats();
+    }
+  }
+
+  const mergedStats = mergeCareerStats(prevStats, incomingStats);
+  const completedMissions = parseIdList(existing?.completed_missions_json, VALID_MISSION_IDS);
+  const unlockedAchievements = parseIdList(
+    existing?.unlocked_achievements_json,
+    VALID_ACHIEVEMENT_IDS
+  );
+
+  // Authoritatively evaluate mission & achievement unlocks from merged stats
+  const progressState = {
+    stats: mergedStats,
+    completedMissions,
+    unlockedAchievements,
+  };
+  evaluateProgressUnlocks(progressState);
+
+  const now = Date.now();
+  const handle = sanitizeHandle(body?.handle) || session?.user.handle || 'Hero';
+
+  // Ensure a players row exists so PvP/Career scoreboard joins always resolve handle
+  const existingPlayer = await env.DB.prepare('SELECT id FROM players WHERE id = ?')
+    .bind(targetPlayerId)
+    .first<{ id: string }>();
+  if (!existingPlayer) {
+    await env.DB.prepare(
+      'INSERT OR IGNORE INTO players (id, handle, total_xp, level, best_score, created_at) VALUES (?, ?, 0, 1, 0, ?)'
+    )
+      .bind(targetPlayerId, handle, now)
+      .run();
+  }
+
+  await env.DB.prepare(
+    `INSERT INTO player_progress
+      (player_id, stats_json, completed_missions_json, unlocked_achievements_json,
+       missions_completed, achievements_unlocked, pvp_kos, pvp_wins, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(player_id) DO UPDATE SET
+       stats_json = excluded.stats_json,
+       completed_missions_json = excluded.completed_missions_json,
+       unlocked_achievements_json = excluded.unlocked_achievements_json,
+       missions_completed = excluded.missions_completed,
+       achievements_unlocked = excluded.achievements_unlocked,
+       pvp_kos = excluded.pvp_kos,
+       pvp_wins = excluded.pvp_wins,
+       updated_at = excluded.updated_at`
+  )
+    .bind(
+      targetPlayerId,
+      JSON.stringify(progressState.stats),
+      JSON.stringify(progressState.completedMissions),
+      JSON.stringify(progressState.unlockedAchievements),
+      progressState.completedMissions.length,
+      progressState.unlockedAchievements.length,
+      progressState.stats.pvpKos,
+      progressState.stats.pvpWins,
+      now
+    )
+    .run();
+
+  scoreboardCacheJson = null;
+  scoreboardCacheExpiresAt = 0;
+
+  return jsonResponse({ ok: true, progress: progressState });
+}
+
+async function handleGetScoreboard(env: Env): Promise<Response> {
+  if (scoreboardCacheJson && Date.now() < scoreboardCacheExpiresAt) {
+    return new Response(scoreboardCacheJson, {
+      status: 200,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'public, max-age=10',
+      },
+    });
+  }
+
+  await ensureAuthTables(env.DB);
+  await ensureProgressTable(env.DB);
+
+  const [runsRes, careerRes, pvpRes] = await Promise.all([
+    env.DB.prepare(
+      `SELECT r.id, r.player_id, p.handle, a.username, r.seed, r.score, r.max_combo, r.buildings_collapsed, r.created_at
+       FROM runs r
+       INNER JOIN players p ON p.id = r.player_id
+       LEFT JOIN accounts a ON a.player_id = p.id
+       ORDER BY r.score DESC, r.created_at ASC
+       LIMIT 25`
+    ).all<ScoreboardRunRow>(),
+    env.DB.prepare(
+      `SELECT p.id AS player_id, p.handle, a.username, p.level, p.total_xp, p.best_score,
+              COALESCE(pr.missions_completed, 0) AS missions_completed,
+              COALESCE(pr.achievements_unlocked, 0) AS achievements_unlocked
+       FROM players p
+       LEFT JOIN accounts a ON a.player_id = p.id
+       LEFT JOIN player_progress pr ON pr.player_id = p.id
+       WHERE p.total_xp > 0 OR p.best_score > 0 OR COALESCE(pr.missions_completed, 0) > 0
+       ORDER BY p.total_xp DESC, p.best_score DESC
+       LIMIT 25`
+    ).all<ScoreboardCareerRow>(),
+    env.DB.prepare(
+      `SELECT pr.player_id, p.handle, a.username, pr.pvp_wins, pr.pvp_kos,
+              pr.missions_completed, pr.achievements_unlocked
+       FROM player_progress pr
+       INNER JOIN players p ON p.id = pr.player_id
+       LEFT JOIN accounts a ON a.player_id = p.id
+       WHERE pr.pvp_kos > 0 OR pr.pvp_wins > 0
+       ORDER BY pr.pvp_wins DESC, pr.pvp_kos DESC, pr.updated_at ASC
+       LIMIT 25`
+    ).all<ScoreboardPvpRow>(),
+  ]);
+
+  const payload = JSON.stringify({
+    topRuns: runsRes.results ?? [],
+    topCareer: careerRes.results ?? [],
+    topPvp: pvpRes.results ?? [],
+  });
+  scoreboardCacheJson = payload;
+  scoreboardCacheExpiresAt = Date.now() + 10_000;
+
+  return new Response(payload, {
+    status: 200,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'public, max-age=10',
+    },
+  });
 }
 
 // ============================================================================
@@ -1597,6 +1931,19 @@ export default {
 
         if (pathname === '/api/leaderboard' && request.method === 'GET') {
           return await handleGetLeaderboard(env);
+        }
+
+        if (pathname === '/api/scoreboard' && request.method === 'GET') {
+          return await handleGetScoreboard(env);
+        }
+
+        if (pathname === '/api/progress' && request.method === 'POST') {
+          return await handlePostProgress(request, env);
+        }
+
+        if (pathname.startsWith('/api/progress/') && request.method === 'GET') {
+          const id = decodeURIComponent(pathname.slice('/api/progress/'.length));
+          return await handleGetProgress(id, request, env);
         }
 
         if (pathname.startsWith('/api/profile/') && request.method === 'GET') {
