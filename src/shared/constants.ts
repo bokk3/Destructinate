@@ -34,3 +34,17 @@ export const AMMO_PER_DROP = 3;
 export const MAX_AMMO_DROPS = 24;
 export const AMMO_DROP_TTL_SECONDS = 25;
 export const AMMO_PICKUP_RADIUS = 3.2;
+
+// 2120 floating city: finite platform over infinite mist
+export const PLATFORM_HALF_EXTENT = 100;
+export const VOID_Y = -60;
+export const EDGE_WALK_MARGIN = 34;
+
+// Climbing: grip stamina
+export const MAX_GRIP = 1;
+export const GRIP_REGEN_PER_SEC = 1.4;
+export const GRIP_BASE_CLIMB_DRAIN = 0.3;
+export const GRIP_HANG_DRAIN = 0.05;
+export const GRIP_TRAVERSE_DRAIN = 0.09;
+export const GRIP_WALLKICK_REFUND = 0.22;
+export const GRIP_EXHAUST_LOCK_SECONDS = 0.9;

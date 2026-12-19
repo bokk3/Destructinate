@@ -17,6 +17,16 @@ import {
   MAX_AMMO_DROPS,
   AMMO_DROP_TTL_SECONDS,
   AMMO_PICKUP_RADIUS,
+  PLATFORM_HALF_EXTENT,
+  VOID_Y,
+  EDGE_WALK_MARGIN,
+  MAX_GRIP,
+  GRIP_REGEN_PER_SEC,
+  GRIP_BASE_CLIMB_DRAIN,
+  GRIP_HANG_DRAIN,
+  GRIP_TRAVERSE_DRAIN,
+  GRIP_WALLKICK_REFUND,
+  GRIP_EXHAUST_LOCK_SECONDS,
 } from '../shared/constants';
 import type { AmmoDrop } from './types';
 import { PVP_SPAWN_POINTS } from '../shared/heroPalettes';
@@ -126,6 +136,7 @@ export class Simulation {
   private wallRunBoostTimer = 0;
   private wallChainCount = 0;
   private readonly wallContactNormal: Vec3Tuple = [0, 0, 0];
+  private gripExhaustTimer = 0;
   private readonly lastKickNormal: Vec3Tuple = [0, 0, 0];
 
   constructor(worldSeed: number, actorId = 'hero-local', mode: RunMode = 'blitz') {
@@ -175,6 +186,8 @@ export class Simulation {
       ammo: STARTING_AMMO,
       maxAmmo: MAX_AMMO,
       fireCooldown: 0,
+      grip: MAX_GRIP,
+      maxGrip: MAX_GRIP,
     };
 
     const bountyA = this.pickNewBountyBuilding(-1);
@@ -238,6 +251,8 @@ export class Simulation {
     if (p.dashCooldown > 0) p.dashCooldown = Math.max(0, p.dashCooldown - FIXED_DT);
     if (p.punchAnimTimer > 0) p.punchAnimTimer = Math.max(0, p.punchAnimTimer - FIXED_DT);
     if (p.fireCooldown > 0) p.fireCooldown = Math.max(0, p.fireCooldown - FIXED_DT);
+    if (this.gripExhaustTimer > 0) this.gripExhaustTimer = Math.max(0, this.gripExhaustTimer - FIXED_DT);
+    if (p.grounded) p.grip = Math.min(p.maxGrip, p.grip + GRIP_REGEN_PER_SEC * FIXED_DT);
     p.maxJumps = maxJumpsForLevel(p.level);
     p.maxAirDashes = maxAirDashesForLevel(p.level);
     if (p.overdriveTimer > 0) p.overdriveTimer = Math.max(0, p.overdriveTimer - FIXED_DT);
@@ -281,6 +296,9 @@ export class Simulation {
       this.integratePlayer();
       if (wasAirborne && p.grounded && !wasSlamming && preVy < -9) {
         this.landingStomp(-preVy);
+      }
+      if (p.pos[1] < VOID_Y) {
+        this.fallIntoMist();
       }
     } else {
       p.jumpCharge = 0;
@@ -689,6 +707,8 @@ export class Simulation {
     p.isSlamming = false;
     p.dashTimer = 0;
     p.dashCooldown = 0;
+    p.grip = p.maxGrip;
+    this.gripExhaustTimer = 0;
     p.hp = p.maxHp;
     p.invulnTimer = 2.2;
     p.koRespawnTimer = 0;
@@ -1154,6 +1174,7 @@ export class Simulation {
     p.canWallKick = false;
     p.isSlamming = false;
     p.jumpsUsed = 1;
+    p.grip = Math.min(p.maxGrip, p.grip + GRIP_WALLKICK_REFUND);
     p.airDashesLeft = p.maxAirDashes;
     p.jumpBoostTimer = 0.18;
     p.jumpCharge = 0.2;
@@ -1277,6 +1298,15 @@ export class Simulation {
       pos: [ox + dx * 2, oy, oz + dz * 2],
       power: 0.15,
     });
+  }
+
+  /** Fell off the floating city: lose the combo, count a death, respawn at a pad. */
+  private fallIntoMist(): void {
+    const p = this.state.player;
+    p.deaths += 1;
+    p.combo = 0;
+    p.comboTimer = 0;
+    this.spawnLocalAtSlot(p.colorSlot, false);
   }
 
   /** Level-gated abilities: a command for a locked ability is ignored. */
@@ -1754,6 +1784,7 @@ export class Simulation {
   private attachWall(nx: number, nz: number): void {
     const p = this.state.player;
     if (this.isLockedSameWall(nx, nz)) return;
+    if (this.gripExhaustTimer > 0 || this.state.player.grip <= 0) return;
 
     const changedNormal =
       !p.onWall ||
@@ -1839,7 +1870,9 @@ export class Simulation {
     p.pos[1] += p.vel[1] * FIXED_DT;
     p.pos[2] += p.vel[2] * FIXED_DT;
 
-    let floorY = 0;
+    const overPlatform =
+      Math.abs(p.pos[0]) <= PLATFORM_HALF_EXTENT && Math.abs(p.pos[2]) <= PLATFORM_HALF_EXTENT;
+    let floorY = overPlatform ? 0 : -1e6;
     const slabs = this.city.sidewalks;
     for (let i = 0; i < slabs.length; i++) {
       const s = slabs[i];
@@ -2012,9 +2045,6 @@ export class Simulation {
       if (!wasOnWall && p.vel[1] < 0) {
         p.vel[1] *= 0.35;
       }
-      if (p.vel[1] < -4.2) {
-        p.vel[1] = -4.2;
-      }
 
       const wnX = p.wallNormal[0];
       const wnZ = p.wallNormal[2];
@@ -2024,13 +2054,33 @@ export class Simulation {
       const tanZ = this.moveInputZ - dot * wnZ;
       const tanLen = Math.hypot(tanX, tanZ);
 
-      if (intoWall > 0.32 && this.wallRunBoostTimer > 0) {
-        const climbSpeed = 15.8 * stats.speedMult * odSpeedMult;
-        p.vel[1] = Math.max(p.vel[1], climbSpeed);
-        p.yaw = Math.atan2(-wnX, -wnZ);
+      // Grip stamina: climbing is a resource. Burst, sustained climb, hang and traverse all cost grip.
+      const endurance = Math.max(0.15, GRIP_BASE_CLIMB_DRAIN - (p.level - 1) * 0.015);
+      const climbing = intoWall > 0.32;
+      const traversing = tanLen > 0.25;
+      if (p.grip > 0) {
+        let drain = GRIP_HANG_DRAIN;
+        if (climbing) {
+          // Hand over hand: steady climb speed, momentum from a jump is kept but burns grip faster
+          const climbV = 7.0 * stats.speedMult * odSpeedMult;
+          drain = p.vel[1] > climbV * 1.5 ? endurance * 1.6 : endurance;
+          p.vel[1] = Math.max(p.vel[1], climbV);
+          p.yaw = Math.atan2(-wnX, -wnZ);
+        } else {
+          // Clinging: hold position instead of sliding while grip lasts
+          if (p.vel[1] < -0.6) p.vel[1] = -0.6;
+          if (traversing) drain = GRIP_TRAVERSE_DRAIN;
+        }
+        p.grip = Math.max(0, p.grip - drain * FIXED_DT);
+      } else {
+        // Exhausted: hands slip, fall away from the wall and cannot re-grip for a moment
+        p.vel[1] = Math.min(p.vel[1], -13);
+        p.onWall = false;
+        this.wallCoyoteTimer = 0;
+        this.gripExhaustTimer = GRIP_EXHAUST_LOCK_SECONDS;
       }
 
-      if (tanLen > 0.25) {
+      if (p.onWall && tanLen > 0.25) {
         const tx = tanX / tanLen;
         const tz = tanZ / tanLen;
         const runSpeed = 19.5 * stats.speedMult * odSpeedMult;
@@ -2100,19 +2150,19 @@ export class Simulation {
       });
     }
 
-    if (p.pos[0] > ARENA_HALF_EXTENT) {
-      p.pos[0] = ARENA_HALF_EXTENT;
+    if (p.pos[0] > (ARENA_HALF_EXTENT + EDGE_WALK_MARGIN)) {
+      p.pos[0] = (ARENA_HALF_EXTENT + EDGE_WALK_MARGIN);
       p.vel[0] = 0;
-    } else if (p.pos[0] < -ARENA_HALF_EXTENT) {
-      p.pos[0] = -ARENA_HALF_EXTENT;
+    } else if (p.pos[0] < -(ARENA_HALF_EXTENT + EDGE_WALK_MARGIN)) {
+      p.pos[0] = -(ARENA_HALF_EXTENT + EDGE_WALK_MARGIN);
       p.vel[0] = 0;
     }
 
-    if (p.pos[2] > ARENA_HALF_EXTENT) {
-      p.pos[2] = ARENA_HALF_EXTENT;
+    if (p.pos[2] > (ARENA_HALF_EXTENT + EDGE_WALK_MARGIN)) {
+      p.pos[2] = (ARENA_HALF_EXTENT + EDGE_WALK_MARGIN);
       p.vel[2] = 0;
-    } else if (p.pos[2] < -ARENA_HALF_EXTENT) {
-      p.pos[2] = -ARENA_HALF_EXTENT;
+    } else if (p.pos[2] < -(ARENA_HALF_EXTENT + EDGE_WALK_MARGIN)) {
+      p.pos[2] = -(ARENA_HALF_EXTENT + EDGE_WALK_MARGIN);
       p.vel[2] = 0;
     }
   }

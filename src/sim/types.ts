@@ -62,6 +62,8 @@ export interface PlayerSimState {
   ammo: number;
   maxAmmo: number;
   fireCooldown: number;
+  grip: number;
+  maxGrip: number;
 }
 
 export interface AmmoDrop {

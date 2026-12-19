@@ -31,6 +31,8 @@ export interface InputHudRefs {
   btnFire: HTMLButtonElement;
   btnFireSub: HTMLElement;
   aimReticle: HTMLElement;
+  gripMeter: HTMLElement;
+  gripFill: HTMLElement;
 }
 
 const JOYSTICK_MAX_RADIUS = 52;
@@ -107,6 +109,8 @@ export class InputController {
   private fireQueued = false;
   private lastHudAmmo = -1;
   private lastHudLevel = -1;
+  private lastHudGrip = -1;
+  private lastHudGripShown = false;
   private dashQueued = false;
   private ultQueued = false;
 
@@ -719,6 +723,18 @@ export class InputController {
       this.hud.btnSlam.classList.toggle('locked', !isUnlocked('slam', lv));
       this.hud.btnFire.classList.toggle('locked', !isUnlocked('gun', lv));
       this.hud.btnUlt.classList.toggle('locked', !isUnlocked('overdrive', lv));
+    }
+
+    const gripPct = Math.round((player.grip / player.maxGrip) * 100);
+    const gripShown = player.onWall || gripPct < 99;
+    if (gripPct !== this.lastHudGrip) {
+      this.lastHudGrip = gripPct;
+      this.hud.gripFill.style.width = gripPct + '%';
+      this.hud.gripMeter.classList.toggle('low', gripPct < 28);
+    }
+    if (gripShown !== this.lastHudGripShown) {
+      this.lastHudGripShown = gripShown;
+      this.hud.gripMeter.classList.toggle('visible', gripShown);
     }
 
     if (player.ammo !== this.lastHudAmmo) {

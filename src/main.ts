@@ -115,6 +115,8 @@ function main(): void {
     btnFire: getRequiredElement<HTMLButtonElement>('btn-fire'),
     btnFireSub: getRequiredElement<HTMLElement>('btn-fire-sub'),
     aimReticle: getRequiredElement<HTMLElement>('aim-reticle'),
+    gripMeter: getRequiredElement<HTMLElement>('grip-meter'),
+    gripFill: getRequiredElement<HTMLElement>('grip-fill'),
   });
 
   const tickCommands: PlayerCommand[] = [];

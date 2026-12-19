@@ -1,4 +1,4 @@
-import { GRAVITY, MAX_ACTIVE_DEBRIS } from '../shared/constants';
+import { GRAVITY, MAX_ACTIVE_DEBRIS, PLATFORM_HALF_EXTENT, VOID_Y } from '../shared/constants';
 import {
   CellKind,
   DebrisVisualKind,
@@ -321,9 +321,18 @@ export class DebrisPool {
       this.rotY[i] += this.angVelY[i] * dt;
       this.rotZ[i] += this.angVelZ[i] * dt;
 
+      if (ny < VOID_Y) {
+        this.active[i] = 0;
+        this.activeCount -= 1;
+        continue;
+      }
+
       const vKind = this.visualKind[i];
-      const floorY =
-        vKind === DebrisVisualKind.CarBody
+      const overPlatform =
+        Math.abs(this.posX[i]) <= PLATFORM_HALF_EXTENT && Math.abs(this.posZ[i]) <= PLATFORM_HALF_EXTENT;
+      const floorY = !overPlatform
+        ? -1e6
+        : vKind === DebrisVisualKind.CarBody
           ? 0.58
           : Math.max(0.07, this.scaleY[i] * 0.25);
 

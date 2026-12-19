@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { PLATFORM_HALF_EXTENT } from '../shared/constants';
 import { CellKind } from '../sim/CityTypes';
 import type { Simulation } from '../sim/Simulation';
 import type { DestructionEvent, HeroActionEvent } from '../sim/protocol';
@@ -41,54 +43,41 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
   void main() {
     vec3 dir = normalize(vWorldDir);
     float up = clamp(dir.y, -1.0, 1.0);
-    float h = clamp(up * 0.5 + 0.5, 0.0, 1.0);
 
-    // Golden-hour superhero sky gradient
-    vec3 horizon  = vec3(1.00, 0.58, 0.36);
-    vec3 lowerSky = vec3(0.98, 0.78, 0.52);
-    vec3 midSky   = vec3(0.14, 0.74, 0.96);
-    vec3 zenith   = vec3(0.06, 0.26, 0.78);
+    // 2120: an infinite luminous mist. Violet-teal above, deep indigo below, bright seam at the horizon.
+    vec3 zenith  = vec3(0.10, 0.07, 0.30);
+    vec3 upper   = vec3(0.22, 0.16, 0.52);
+    vec3 horizon = vec3(0.46, 0.40, 0.86);
+    vec3 deep    = vec3(0.10, 0.10, 0.32);
 
-    vec3 col = mix(horizon, lowerSky, smoothstep(0.47, 0.53, h));
-    col = mix(col, midSky, smoothstep(0.51, 0.66, h));
-    col = mix(col, zenith, smoothstep(0.64, 0.96, h));
+    vec3 col = mix(horizon, upper, smoothstep(0.0, 0.35, up));
+    col = mix(col, zenith, smoothstep(0.3, 0.95, up));
+    col = mix(col, deep, smoothstep(0.0, -0.55, up));
 
-    // Sun disc & warm Mie halo using NaN-free polynomial powers (no pow(0.0, x))
-    vec3 sunDir = normalize(vec3(0.50, 0.44, -0.74));
-    float sunDot = max(0.0, dot(dir, sunDir));
-    float s2 = sunDot * sunDot;
-    float s4 = s2 * s2;
-    float s8 = s4 * s4;
-    float s16 = s8 * s8;
-    col += vec3(1.0, 0.68, 0.34) * s4 * 0.26;
-    col += vec3(1.0, 0.85, 0.52) * s16 * 0.42;
-    col += vec3(1.0, 0.97, 0.86) * smoothstep(0.9962, 0.9990, sunDot) * 0.95;
-
-    // NaN-free horizontal direction vector (safe at zenith/nadir poles, zero atan/43758 overflow)
     float horizLen = max(0.001, length(dir.xz));
     vec2 hDir = dir.xz / horizLen;
 
-    // Stylized sunlit high-altitude clouds
-    float cloudBand = smoothstep(0.05, 0.22, up) * (1.0 - smoothstep(0.24, 0.48, up));
-    float c1 = sin(hDir.x * 5.0 + hDir.y * 3.0);
-    float c2 = cos(hDir.y * 9.0 - hDir.x * 7.0 + up * 8.0);
-    float c3 = sin((hDir.x - hDir.y) * 13.0);
-    float cloudMask = smoothstep(0.14, 0.78, c1 * 0.45 + c2 * 0.35 + c3 * 0.2);
-    vec3 cloudCol = mix(vec3(1.0, 0.90, 0.82), vec3(1.0, 0.98, 0.94), smoothstep(0.1, 0.35, up));
-    col = mix(col, cloudCol, cloudMask * cloudBand * 0.36);
+    // Slow mist bands drifting through the haze
+    float band = sin(hDir.x * 4.0 + up * 22.0) * 0.5 + 0.5;
+    float band2 = cos(hDir.y * 6.0 - up * 31.0) * 0.5 + 0.5;
+    float haze = (band * 0.55 + band2 * 0.45) * (1.0 - smoothstep(0.0, 0.5, abs(up)));
+    col += vec3(0.20, 0.12, 0.34) * haze * 0.35;
 
-    // Distant megacity skyline silhouette with warm sunlit rim
-    float t1 = step(0.15, sin(hDir.x * 19.0 + hDir.y * 17.0));
-    float t2 = step(-0.10, cos(hDir.y * 31.0 - hDir.x * 23.0));
-    float t3 = step(0.25, sin(hDir.x * 43.0 + hDir.y * 37.0));
-    float towerH = 0.014 + t1 * 0.024 + t2 * 0.022 + t1 * t3 * 0.028;
-    if (up > -0.04 && up < towerH) {
-      float edge = 1.0 - smoothstep(towerH - 0.005, towerH, up);
-      vec3 silCol = mix(vec3(0.18, 0.24, 0.44), vec3(0.48, 0.36, 0.52), sunDot * 0.65);
-      col = mix(col, silCol, edge * 0.72);
-    }
+    // Distant megastructure glows: neon seams just above and below the horizon
+    float seam = 1.0 - smoothstep(0.0, 0.05, abs(up - 0.03));
+    col += vec3(0.95, 0.35, 0.90) * seam * 0.22;
+    float seam2 = 1.0 - smoothstep(0.0, 0.07, abs(up + 0.16));
+    col += vec3(0.20, 0.85, 0.95) * seam2 * 0.14;
 
-    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    // Cold moon-like beacon
+    vec3 sunDir = normalize(vec3(0.50, 0.44, -0.74));
+    float sunDot = max(0.0, dot(dir, sunDir));
+    float s2 = sunDot * sunDot;
+    float s8 = s2 * s2 * s2 * s2;
+    col += vec3(0.65, 0.85, 1.0) * s8 * 0.35;
+    col += vec3(0.85, 0.95, 1.0) * smoothstep(0.9965, 0.9992, sunDot) * 0.9;
+
+    gl_FragColor = vec4(col, 1.0);
   }
 `;
 
@@ -169,6 +158,8 @@ export class GameRenderer {
   private shakeClock = 0;
   private currentFov = BASE_FOV;
 
+  private readonly envGroup = new THREE.Group();
+  private readonly mistLayers: THREE.Mesh[] = [];
   private readonly ammoGroup = new THREE.Group();
   private readonly ammoMeshes: THREE.Mesh[] = [];
   private readonly ammoGeometry = new THREE.OctahedronGeometry(0.42, 0);
@@ -186,7 +177,7 @@ export class GameRenderer {
     this.renderer = createSafeWebGLRenderer(canvas);
     this.renderer.setPixelRatio(initialDpr);
     this.renderer.setSize(initW, initH, false);
-    this.renderer.setClearColor(0x1b6ca8, 1);
+    this.renderer.setClearColor(0x2a2468, 1);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
@@ -194,20 +185,20 @@ export class GameRenderer {
 
     this.scene = new THREE.Scene();
     // Distant-only linear fog keeps foreground 0..115m razor-sharp with zero contrast washout
-    this.scene.fog = new THREE.Fog(0x7ac7f0, 115, 370);
+    this.scene.fog = new THREE.Fog(0x4a3f8a, 70, 330);
 
     this.camera = new THREE.PerspectiveCamera(BASE_FOV, initW / initH, 0.2, 750);
     this.camera.position.set(0, 8.5, 14.5);
 
     // Crisp 3-Light Golden-Hour + Cool-Cyan Rim Superhero Lighting Rig
-    const hemi = new THREE.HemisphereLight(0xaeeeff, 0x241c38, 0.98);
+    const hemi = new THREE.HemisphereLight(0x9ad8ff, 0x7a2fa8, 1.05);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xfff2da, 2.32);
+    const sun = new THREE.DirectionalLight(0xdfe9ff, 2.0);
     sun.position.set(52, 92, -74);
     this.scene.add(sun);
 
-    const cyanRim = new THREE.DirectionalLight(0x38bdf8, 0.85);
+    const cyanRim = new THREE.DirectionalLight(0xff4fd8, 0.9);
     cyanRim.position.set(-55, 48, 68);
     this.scene.add(cyanRim);
 
@@ -226,8 +217,13 @@ export class GameRenderer {
 
     this.textures = createCityTextureSet(this.renderer.capabilities.getMaxAnisotropy());
 
+    const groundGeo = new THREE.PlaneGeometry(PLATFORM_HALF_EXTENT * 2, PLATFORM_HALF_EXTENT * 2);
+    const groundUv = groundGeo.attributes.uv;
+    for (let i = 0; i < groundUv.count; i++) {
+      groundUv.setXY(i, groundUv.getX(i) * 0.53, groundUv.getY(i) * 0.53);
+    }
     this.ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(380, 380),
+      groundGeo,
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: this.textures.asphaltMap,
@@ -238,6 +234,7 @@ export class GameRenderer {
     this.ground.rotation.x = -Math.PI / 2;
     this.ground.position.y = 0;
     this.scene.add(this.ground);
+    this.buildFloatingCityEnvironment();
 
     this.cityRenderer = new CityRenderer(sim.city, this.textures);
     this.scene.add(this.cityRenderer.group);
@@ -277,6 +274,182 @@ export class GameRenderer {
       this.scene.add(rs);
       this.remoteShadows.push(rs);
     }
+  }
+
+  /** 2120 floating city: the slab hull with sewer outfalls and thrusters, mist layers below, distant islands. */
+  private buildFloatingCityEnvironment(): void {
+    const H = PLATFORM_HALF_EXTENT;
+    const group = this.envGroup;
+    const hash = (n: number): number => {
+      const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+      return x - Math.floor(x);
+    };
+    const place = (
+      list: THREE.BufferGeometry[],
+      geo: THREE.BufferGeometry,
+      x: number,
+      y: number,
+      z: number,
+      rx = 0,
+      ry = 0,
+      rz = 0
+    ): void => {
+      const m = new THREE.Matrix4().compose(
+        new THREE.Vector3(x, y, z),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)),
+        new THREE.Vector3(1, 1, 1)
+      );
+      const g = geo.clone();
+      g.applyMatrix4(m);
+      list.push(g);
+    };
+    const toMesh = (list: THREE.BufferGeometry[], mat: THREE.Material): void => {
+      if (list.length === 0) return;
+      const merged = mergeGeometries(list, false);
+      for (let i = 0; i < list.length; i++) list[i].dispose();
+      if (!merged) return;
+      const mesh = new THREE.Mesh(merged, mat);
+      mesh.frustumCulled = false;
+      group.add(mesh);
+    };
+
+    const metalMat = new THREE.MeshStandardMaterial({
+      color: 0x34307a,
+      roughness: 0.55,
+      metalness: 0.8,
+      emissive: 0x1f1460,
+      emissiveIntensity: 0.9,
+    });
+    const cyanMat = new THREE.MeshBasicMaterial({ color: 0x38e8ff });
+    const magentaMat = new THREE.MeshBasicMaterial({ color: 0xff3df0 });
+    const glowMat = new THREE.MeshBasicMaterial({
+      color: 0x38e8ff,
+      transparent: true,
+      opacity: 0.5,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    // Hull + neon trim
+    const hull: THREE.BufferGeometry[] = [];
+    place(hull, new THREE.BoxGeometry(H * 2, 22, H * 2), 0, -11.05, 0);
+    // Sewer outfall pipes poking out of the underside edges
+    const pipeGeo = new THREE.CylinderGeometry(2.2, 2.2, 14, 10);
+    const rings: THREE.BufferGeometry[] = [];
+    const ringGeo = new THREE.TorusGeometry(2.3, 0.28, 6, 14);
+    for (let i = 0; i < 12; i++) {
+      const side = i % 4;
+      const t = (hash(i + 1) * 2 - 1) * (H - 14);
+      const y = -6 - hash(i + 40) * 8;
+      if (side === 0) {
+        place(hull, pipeGeo, H + 3, y, t, 0, 0, Math.PI / 2);
+        place(rings, ringGeo, H + 10, y, t, 0, Math.PI / 2, 0);
+      } else if (side === 1) {
+        place(hull, pipeGeo, -H - 3, y, t, 0, 0, Math.PI / 2);
+        place(rings, ringGeo, -H - 10, y, t, 0, Math.PI / 2, 0);
+      } else if (side === 2) {
+        place(hull, pipeGeo, t, y, H + 3, Math.PI / 2, 0, 0);
+        place(rings, ringGeo, t, y, H + 10, 0, 0, 0);
+      } else {
+        place(hull, pipeGeo, t, y, -H - 3, Math.PI / 2, 0, 0);
+        place(rings, ringGeo, t, y, -H - 10, 0, 0, 0);
+      }
+    }
+    // Anti-grav thruster housings
+    const thrusterGeo = new THREE.CylinderGeometry(7, 10, 6, 14);
+    const glow: THREE.BufferGeometry[] = [];
+    const glowGeo = new THREE.CircleGeometry(9, 20);
+    const thrusters: Array<[number, number]> = [
+      [0, 0],
+      [-55, -55],
+      [55, -55],
+      [-55, 55],
+      [55, 55],
+    ];
+    for (let i = 0; i < thrusters.length; i++) {
+      place(hull, thrusterGeo, thrusters[i][0], -25, thrusters[i][1]);
+      place(glow, glowGeo, thrusters[i][0], -28.2, thrusters[i][1], Math.PI / 2, 0, 0);
+    }
+    toMesh(hull, metalMat);
+    toMesh(rings, cyanMat);
+    toMesh(glow, glowMat);
+
+    const trimTop: THREE.BufferGeometry[] = [];
+    place(trimTop, new THREE.BoxGeometry(H * 2 + 0.8, 0.5, H * 2 + 0.8), 0, -1.2, 0);
+    toMesh(trimTop, magentaMat);
+    const trimLow: THREE.BufferGeometry[] = [];
+    place(trimLow, new THREE.BoxGeometry(H * 2 + 0.8, 0.5, H * 2 + 0.8), 0, -15, 0);
+    toMesh(trimLow, cyanMat);
+
+    // Distant floating districts half-swallowed by the mist
+    const islandDark: THREE.BufferGeometry[] = [];
+    const islandCyan: THREE.BufferGeometry[] = [];
+    const islandMagenta: THREE.BufferGeometry[] = [];
+    const slabGeo = new THREE.BoxGeometry(1, 1, 1);
+    for (let i = 0; i < 14; i++) {
+      const ang = (i / 14) * Math.PI * 2 + hash(i + 7) * 0.4;
+      const rad = 235 + hash(i + 11) * 100;
+      const cx = Math.cos(ang) * rad;
+      const cz = Math.sin(ang) * rad;
+      const cy = -35 + hash(i + 21) * 150;
+      const w = 40 + hash(i + 31) * 50;
+      const d = w * (0.7 + hash(i + 51) * 0.4);
+      const m = new THREE.Matrix4().makeScale(w, 7, d);
+      const slab = slabGeo.clone();
+      slab.applyMatrix4(m);
+      place(islandDark, slab, cx, cy, cz);
+      slab.dispose();
+      const strip = slabGeo.clone();
+      strip.applyMatrix4(new THREE.Matrix4().makeScale(w + 0.6, 0.6, d + 0.6));
+      place(i % 2 === 0 ? islandCyan : islandMagenta, strip, cx, cy + 1.5, cz);
+      strip.dispose();
+      const towers = 3 + Math.floor(hash(i + 61) * 4);
+      for (let t = 0; t < towers; t++) {
+        const tw = 5 + hash(i * 9 + t + 71) * 9;
+        const th = 18 + hash(i * 9 + t + 91) * 70;
+        const tg = slabGeo.clone();
+        tg.applyMatrix4(new THREE.Matrix4().makeScale(tw, th, tw));
+        place(
+          islandDark,
+          tg,
+          cx + (hash(i * 9 + t + 101) - 0.5) * w * 0.7,
+          cy + 3.5 + th * 0.5,
+          cz + (hash(i * 9 + t + 111) - 0.5) * d * 0.7
+        );
+        tg.dispose();
+      }
+    }
+    slabGeo.dispose();
+    toMesh(islandDark, metalMat);
+    toMesh(islandCyan, cyanMat);
+    toMesh(islandMagenta, magentaMat);
+
+    // Infinite mist: translucent layers that follow the camera and stack into depth below the city
+    const layers: Array<[number, number, number]> = [
+      [-30, 0.2, 0x6a5acd],
+      [-65, 0.3, 0x4a3f9a],
+      [-115, 0.42, 0x2f2a7a],
+    ];
+    for (let i = 0; i < layers.length; i++) {
+      const [y, opacity, color] = layers[i];
+      const plane = new THREE.Mesh(
+        new THREE.PlaneGeometry(1600, 1600),
+        new THREE.MeshBasicMaterial({
+          color,
+          transparent: true,
+          opacity,
+          depthWrite: false,
+          fog: false,
+        })
+      );
+      plane.rotation.x = -Math.PI / 2;
+      plane.position.y = y;
+      plane.frustumCulled = false;
+      this.mistLayers.push(plane);
+      group.add(plane);
+    }
+    this.scene.add(group);
   }
 
   /** Pooled pickup orbs for destruction ammo drops (local hero only). */
@@ -583,6 +756,10 @@ export class GameRenderer {
     this.camera.lookAt(this.cameraTarget);
 
     this.skyDome.position.copy(this.camera.position);
+    for (let i = 0; i < this.mistLayers.length; i++) {
+      this.mistLayers[i].position.x = this.camera.position.x;
+      this.mistLayers[i].position.z = this.camera.position.z;
+    }
 
     this.renderer.render(this.scene, this.camera);
   }
@@ -619,6 +796,11 @@ export class GameRenderer {
     (this.skyDome.material as THREE.Material).dispose();
     this.ground.geometry.dispose();
     (this.ground.material as THREE.Material).dispose();
+    this.envGroup.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.geometry) m.geometry.dispose();
+      if (m.material) (m.material as THREE.Material).dispose();
+    });
     this.renderer.dispose();
   }
 }

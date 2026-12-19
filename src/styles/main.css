@@ -1806,3 +1806,31 @@ body {
 .action-btn.locked {
   display: none;
 }
+
+/* Climbing grip stamina */
+#grip-meter {
+  position: absolute;
+  left: 50%;
+  bottom: 28%;
+  width: 120px;
+  height: 8px;
+  transform: translateX(-50%);
+  border-radius: 6px;
+  background: rgba(10, 8, 30, 0.55);
+  border: 1px solid rgba(125, 211, 252, 0.45);
+  opacity: 0;
+  transition: opacity 0.15s;
+  pointer-events: none;
+  overflow: hidden;
+}
+#grip-meter.visible {
+  opacity: 1;
+}
+#grip-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #22d3ee, #a5f3fc);
+}
+#grip-meter.low #grip-fill {
+  background: linear-gradient(90deg, #f43f5e, #fb923c);
+}
