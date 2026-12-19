@@ -67,17 +67,21 @@ const HERO_HALF_WIDTH = 0.52;
 const HERO_HEIGHT = 2.05;
 const MAX_WAVES = 6;
 
-function isPropSmashable(kind: CellKindValue, includeCars: boolean): boolean {
+function isPropSmashable(
+  kind: CellKindValue,
+  includeCars: boolean,
+  includeGlass: boolean
+): boolean {
   if (kind === CellKind.Car) return includeCars;
+  // Windows and explosive generators only break from deliberate attacks, never from running or landing
+  if (kind === CellKind.Glass || kind === CellKind.Generator) return includeGlass;
   return (
-    kind === CellKind.Glass ||
     kind === CellKind.Billboard ||
     kind === CellKind.AcUnit ||
     kind === CellKind.Lamppost ||
     kind === CellKind.Hydrant ||
     kind === CellKind.Bench ||
-    kind === CellKind.Tree ||
-    kind === CellKind.Generator
+    kind === CellKind.Tree
   );
 }
 
@@ -1327,31 +1331,13 @@ export class Simulation {
     }
   }
 
-  /** Jump-only starting power: landing from a real fall shakes nearby props and cells, scaled by impact speed. */
+  /** Jump-only starting power: landing from a real fall smashes nearby street props, scaled by impact speed. */
   private landingStomp(fallSpeed: number): void {
     const p = this.state.player;
     const power = Math.min(1, (fallSpeed - 9) / 26);
     const radius = 2.6 + power * 2.4;
-    this.impactScratch[0] = p.pos[0];
-    this.impactScratch[1] = p.pos[1] + 0.5;
-    this.impactScratch[2] = p.pos[2];
-    const res = this.city.applyRadialDamage(
-      this.impactScratch,
-      radius,
-      1,
-      6 + power * 8,
-      p.actorId,
-      'punch',
-      this.state.tick,
-      this.events,
-      this.debris,
-      this.rng,
-      this.queryScratch
-    );
-    if (res.xpEarned > 0) {
-      this.awardXp(res.xpEarned, this.comboStepsFromHits(res.hitCount));
-    }
-    this.recordWorldRadial(this.impactScratch, radius, 1, 6 + power * 8, 'punch');
+    // Landing shakes street props loose but never damages buildings
+    this.performPropSmash(radius * 0.7, true, false);
     this.checkPvpSphereHit(p.pos[0], p.pos[1] + 0.8, p.pos[2], radius, 6 + Math.round(power * 8), 0, 1, 0, 10, 6, 'stomp');
     this.actionEvents.push({
       type: 'punch',
@@ -1720,7 +1706,11 @@ export class Simulation {
     }
   }
 
-  private performPropSmash(radius: number, includeCars: boolean): void {
+  /**
+   * Smash nearby street props. includeGlass is only true for deliberate moves (dash, overdrive);
+   * walking, running, wall-running and landing must never break building windows.
+   */
+  private performPropSmash(radius: number, includeCars: boolean, includeGlass = true): void {
     const p = this.state.player;
     const stats = getHeroLevelStats(p.level);
     const count = this.city.queryAABB(
@@ -1738,7 +1728,7 @@ export class Simulation {
     for (let i = 0; i < count; i++) {
       const cid = this.queryScratch[i];
       const kind = this.city.kind[cid] as CellKindValue;
-      if (!isPropSmashable(kind, includeCars)) continue;
+      if (!isPropSmashable(kind, includeCars, includeGlass)) continue;
 
       const cMinY = this.city.cy[cid] - this.city.hy[cid];
       const cMaxY = this.city.cy[cid] + this.city.hy[cid];
@@ -1768,7 +1758,7 @@ export class Simulation {
       }
     }
 
-    if (smashedAny) {
+    if (smashedAny && includeGlass) {
       this.impactScratch[0] = p.pos[0];
       this.impactScratch[1] = p.pos[1] + 1.0;
       this.impactScratch[2] = p.pos[2];
@@ -1833,9 +1823,9 @@ export class Simulation {
     } else if (p.overdriveTimer > 0) {
       this.performPropSmash(1.45, true);
       this.applyTrafficHit(p.pos[0], p.pos[1] + 0.8, p.pos[2], 1.6, p.vel[0] * 0.8, 10, p.vel[2] * 0.8);
-    } else if (Math.hypot(p.vel[0], p.vel[2]) >= 18.5) {
-      // Sprint plow-through lightweight 1-HP props & glass
-      this.performPropSmash(1.25, false);
+    } else if (Math.hypot(p.vel[0], p.vel[2]) >= 18.5 && !p.onWall) {
+      // Sprint plow-through of lightweight street props only: buildings stay intact until you attack them
+      this.performPropSmash(1.25, false, false);
     }
 
     const maxSpeed =
