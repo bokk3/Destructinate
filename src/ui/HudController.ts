@@ -117,6 +117,29 @@ export class HudController {
   private readonly btnMusicEl: HTMLButtonElement;
   private readonly btnMuteEl: HTMLButtonElement;
   private readonly btnPvpEl: HTMLButtonElement;
+  private readonly btnAccountEl: HTMLButtonElement;
+
+  private readonly accountModalEl: HTMLElement;
+  private readonly accountTabsEl: HTMLElement;
+  private readonly accountModalTitleEl: HTMLElement;
+  private readonly accTabLoginEl: HTMLButtonElement;
+  private readonly accTabRegisterEl: HTMLButtonElement;
+  private readonly btnCloseAccountEl: HTMLButtonElement;
+  private readonly accViewGuestEl: HTMLElement;
+  private readonly accViewSignedInEl: HTMLElement;
+  private readonly accAuthFormEl: HTMLFormElement;
+  private readonly accUsernameEl: HTMLInputElement;
+  private readonly accPasswordEl: HTMLInputElement;
+  private readonly accHandleWrapEl: HTMLElement;
+  private readonly accRegisterHandleEl: HTMLInputElement;
+  private readonly accStatusMsgEl: HTMLElement;
+  private readonly btnAccSubmitEl: HTMLButtonElement;
+  private readonly accSignedUsernameEl: HTMLElement;
+  private readonly accCareerStripEl: HTMLElement;
+  private readonly accProfileHandleEl: HTMLInputElement;
+  private readonly btnAccSaveHandleEl: HTMLButtonElement;
+  private readonly accProfileStatusEl: HTMLElement;
+  private readonly btnAccLogoutEl: HTMLButtonElement;
 
   private readonly hudColorDotEl: HTMLElement;
   private readonly hudHpFillEl: HTMLElement;
@@ -247,6 +270,8 @@ export class HudController {
   private modalOpen = false;
   private pvpModalOpen = false;
   private pvpVictoryOpen = false;
+  private accountModalOpen = false;
+  private accountAuthMode: 'login' | 'register' = 'login';
   private currentRoomCode = '';
   private quickSearchGen = 0;
   private quickSearchCancelled = false;
@@ -277,6 +302,29 @@ export class HudController {
     this.btnMusicEl = this.req('btn-music') as HTMLButtonElement;
     this.btnMuteEl = this.req('btn-mute') as HTMLButtonElement;
     this.btnPvpEl = this.req('btn-pvp') as HTMLButtonElement;
+    this.btnAccountEl = this.req('btn-account') as HTMLButtonElement;
+
+    this.accountModalEl = this.req('account-modal');
+    this.accountTabsEl = this.req('account-tabs');
+    this.accountModalTitleEl = this.req('account-modal-title');
+    this.accTabLoginEl = this.req('acc-tab-login') as HTMLButtonElement;
+    this.accTabRegisterEl = this.req('acc-tab-register') as HTMLButtonElement;
+    this.btnCloseAccountEl = this.req('btn-close-account') as HTMLButtonElement;
+    this.accViewGuestEl = this.req('acc-view-guest');
+    this.accViewSignedInEl = this.req('acc-view-signedin');
+    this.accAuthFormEl = this.req('acc-auth-form') as HTMLFormElement;
+    this.accUsernameEl = this.req('acc-username') as HTMLInputElement;
+    this.accPasswordEl = this.req('acc-password') as HTMLInputElement;
+    this.accHandleWrapEl = this.req('acc-handle-wrap');
+    this.accRegisterHandleEl = this.req('acc-register-handle') as HTMLInputElement;
+    this.accStatusMsgEl = this.req('acc-status-msg');
+    this.btnAccSubmitEl = this.req('btn-acc-submit') as HTMLButtonElement;
+    this.accSignedUsernameEl = this.req('acc-signed-username');
+    this.accCareerStripEl = this.req('acc-career-strip');
+    this.accProfileHandleEl = this.req('acc-profile-handle') as HTMLInputElement;
+    this.btnAccSaveHandleEl = this.req('btn-acc-save-handle') as HTMLButtonElement;
+    this.accProfileStatusEl = this.req('acc-profile-status');
+    this.btnAccLogoutEl = this.req('btn-acc-logout') as HTMLButtonElement;
 
     this.hudColorDotEl = this.req('hud-color-dot');
     this.hudHpFillEl = this.req('hud-hp-fill');
@@ -647,19 +695,206 @@ export class HudController {
     this.pvpRosterCardEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.pvpModalEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     this.pvpVictoryCardEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.accountModalEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    // --- Account Modal Bindings ---
+    bindBtn(this.btnAccountEl, () => {
+      if (this.accountModalOpen) {
+        this.closeAccountModal();
+      } else {
+        this.openAccountModal();
+      }
+    });
+    bindBtn(this.btnCloseAccountEl, () => this.closeAccountModal());
+    bindBtn(this.accTabLoginEl, () => this.switchAccountTab('login'));
+    bindBtn(this.accTabRegisterEl, () => this.switchAccountTab('register'));
+
+    this.accAuthFormEl.addEventListener('submit', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void this.handleAccountSubmit();
+    });
+
+    bindBtn(this.btnAccSaveHandleEl, () => {
+      void this.handleAccountSaveHandle();
+    });
+    this.accProfileHandleEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void this.handleAccountSaveHandle();
+      }
+    });
+
+    bindBtn(this.btnAccLogoutEl, () => {
+      void this.handleAccountLogout();
+    });
+
+    this.syncAccountUi();
   }
 
   private notifyModalState(): void {
     this.callbacks.onModalVisibilityChange(
-      this.modalOpen || this.pvpModalOpen || this.pvpVictoryOpen
+      this.modalOpen || this.pvpModalOpen || this.pvpVictoryOpen || this.accountModalOpen
     );
+  }
+
+  private switchAccountTab(mode: 'login' | 'register'): void {
+    this.accountAuthMode = mode;
+    const isLogin = mode === 'login';
+    this.accTabLoginEl.classList.toggle('active', isLogin);
+    this.accTabRegisterEl.classList.toggle('active', !isLogin);
+    this.accHandleWrapEl.classList.toggle('hidden', isLogin);
+    this.accPasswordEl.autocomplete = isLogin ? 'current-password' : 'new-password';
+    this.btnAccSubmitEl.textContent = isLogin ? 'LOG IN' : 'CREATE ACCOUNT';
+    if (!isLogin && !this.accRegisterHandleEl.value.trim()) {
+      this.accRegisterHandleEl.value = this.api.getHandle();
+    }
+    this.setAccountStatus(
+      isLogin
+        ? 'Sign in with your username and password to restore your progress.'
+        : 'Create a free account — your current guest XP and scores will carry over!',
+      'neutral'
+    );
+  }
+
+  private setAccountStatus(text: string, tone: 'neutral' | 'error' | 'ok'): void {
+    this.accStatusMsgEl.textContent = text;
+    this.accStatusMsgEl.classList.toggle('is-error', tone === 'error');
+    this.accStatusMsgEl.classList.toggle('is-ok', tone === 'ok');
+  }
+
+  private syncAccountUi(): void {
+    const user = this.api.getAuthUser();
+    const signedIn = user !== null;
+    this.btnAccountEl.classList.toggle('signed-in', signedIn);
+    this.btnAccountEl.textContent = signedIn ? `@${user.username}` : 'SIGN IN';
+
+    this.accountTabsEl.classList.toggle('hidden', signedIn);
+    this.accountModalTitleEl.classList.toggle('hidden', !signedIn);
+    this.accViewGuestEl.classList.toggle('hidden', signedIn);
+    this.accViewSignedInEl.classList.toggle('hidden', !signedIn);
+
+    if (signedIn && user) {
+      this.accSignedUsernameEl.textContent = `@${user.username}`;
+      this.accProfileHandleEl.value = this.api.getHandle();
+    }
+    this.updateCareerDisplay(this.api.getCachedProfile());
+  }
+
+  openAccountModal(): void {
+    if (this.modalOpen) {
+      this.modalOpen = false;
+      this.modalEl.classList.remove('visible');
+    }
+    if (this.pvpModalOpen) {
+      this.closePvpModal();
+    }
+    this.accountModalOpen = true;
+    this.syncAccountUi();
+    if (!this.api.isSignedIn()) {
+      this.switchAccountTab(this.accountAuthMode);
+    }
+    this.accountModalEl.classList.add('visible');
+    this.notifyModalState();
+  }
+
+  closeAccountModal(): void {
+    if (!this.accountModalOpen) return;
+    this.accountModalOpen = false;
+    this.accountModalEl.classList.remove('visible');
+    this.accPasswordEl.value = '';
+    this.notifyModalState();
+  }
+
+  private async handleAccountSubmit(): Promise<void> {
+    const username = this.accUsernameEl.value.trim();
+    const password = this.accPasswordEl.value;
+    if (username.length < 3) {
+      this.setAccountStatus('Username must be at least 3 characters.', 'error');
+      return;
+    }
+    if (password.length < 6) {
+      this.setAccountStatus('Password must be at least 6 characters.', 'error');
+      return;
+    }
+
+    this.btnAccSubmitEl.disabled = true;
+    this.setAccountStatus(
+      this.accountAuthMode === 'login' ? 'Signing in...' : 'Creating account...',
+      'neutral'
+    );
+
+    try {
+      const res =
+        this.accountAuthMode === 'login'
+          ? await this.api.loginAccount(username, password)
+          : await this.api.registerAccount(
+              username,
+              password,
+              this.accRegisterHandleEl.value.trim()
+            );
+
+      if (!res.ok) {
+        this.setAccountStatus(res.error || 'Authentication failed.', 'error');
+        return;
+      }
+
+      this.accPasswordEl.value = '';
+      const resolvedHandle = this.api.getHandle();
+      this.handleInputEl.value = resolvedHandle;
+      this.pvpHandleInputEl.value = resolvedHandle;
+      this.callbacks.onHandleChanged(resolvedHandle);
+      this.syncAccountUi();
+      this.closeAccountModal();
+      this.showStyleCallout(`WELCOME, @${res.user?.username.toUpperCase()}!`);
+    } finally {
+      this.btnAccSubmitEl.disabled = false;
+    }
+  }
+
+  private async handleAccountSaveHandle(): Promise<void> {
+    this.btnAccSaveHandleEl.disabled = true;
+    try {
+      const res = await this.api.saveAccountHandle(this.accProfileHandleEl.value);
+      this.handleInputEl.value = res.handle;
+      this.pvpHandleInputEl.value = res.handle;
+      this.accProfileHandleEl.value = res.handle;
+      this.callbacks.onHandleChanged(res.handle);
+      this.updateCareerDisplay(res.profile);
+      this.accProfileStatusEl.textContent = res.ok
+        ? `Callsign updated to ${res.handle}.`
+        : res.error || 'Could not update callsign.';
+      this.accProfileStatusEl.classList.toggle('is-ok', res.ok);
+      this.accProfileStatusEl.classList.toggle('is-error', !res.ok);
+    } finally {
+      this.btnAccSaveHandleEl.disabled = false;
+    }
+  }
+
+  private async handleAccountLogout(): Promise<void> {
+    this.btnAccLogoutEl.disabled = true;
+    try {
+      const { profile } = await this.api.logoutAccount();
+      this.handleInputEl.value = profile.handle;
+      this.pvpHandleInputEl.value = profile.handle;
+      this.callbacks.onHandleChanged(profile.handle);
+      this.syncAccountUi();
+      this.closeAccountModal();
+      this.showStyleCallout('SIGNED OUT (GUEST MODE)');
+    } finally {
+      this.btnAccLogoutEl.disabled = false;
+    }
   }
 
   private syncHandleFromInput(rawValue: string): string {
     const nextHandle = this.api.setHandle(rawValue);
     this.handleInputEl.value = nextHandle;
     this.pvpHandleInputEl.value = nextHandle;
+    this.accProfileHandleEl.value = nextHandle;
     this.callbacks.onHandleChanged(nextHandle);
+    if (this.api.isSignedIn()) {
+      void this.api.saveAccountHandle(nextHandle);
+    }
     return nextHandle;
   }
 
@@ -733,6 +968,9 @@ export class HudController {
     if (this.modalOpen) {
       this.modalOpen = false;
       this.modalEl.classList.remove('visible');
+    }
+    if (this.accountModalOpen) {
+      this.closeAccountModal();
     }
     this.pvpModalOpen = true;
     this.pvpModalEl.classList.add('visible');
@@ -1007,16 +1245,19 @@ export class HudController {
   }
 
   private updateCareerDisplay(profile: PlayerProfile): void {
+    const summary = `CAREER ${getCareerTitle(profile.level)} (LV.${profile.level}) · ${profile.total_xp.toLocaleString()} XP · BEST ${profile.best_score.toLocaleString()}`;
     this.rankTitleEl.textContent = getCareerTitle(profile.level);
-    this.careerStatsEl.textContent = `CAREER ${getCareerTitle(profile.level)} (LV.${profile.level}) · ${profile.total_xp.toLocaleString()} XP · BEST ${profile.best_score.toLocaleString()}`;
+    this.careerStatsEl.textContent = summary;
+    this.accCareerStripEl.textContent = summary;
   }
 
   async refreshCareerProfile(): Promise<void> {
-    const { profile } = await this.api.loadProfile();
+    const { profile } = await this.api.loadAuthSession();
     const resolved = profile.handle || this.api.getHandle();
     this.handleInputEl.value = resolved;
     this.pvpHandleInputEl.value = resolved;
-    this.updateCareerDisplay(profile);
+    this.accProfileHandleEl.value = resolved;
+    this.syncAccountUi();
   }
 
   private showStyleCallout(text: string): void {
@@ -1036,6 +1277,9 @@ export class HudController {
   private openModal(tab: 'summary' | 'leaderboard', sim: Simulation): void {
     if (this.pvpModalOpen) {
       this.closePvpModal();
+    }
+    if (this.accountModalOpen) {
+      this.closeAccountModal();
     }
     this.modalOpen = true;
     this.modalEl.classList.add('visible');

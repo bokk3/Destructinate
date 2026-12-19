@@ -83,6 +83,7 @@
         </div>
 
         <div class="hud-actions">
+          <button id="btn-account" class="hud-pill-btn hud-account-btn" type="button">SIGN IN</button>
           <button id="btn-pvp" class="hud-pill-btn hud-pvp-btn" type="button">PVP 2-4P</button>
           <button id="btn-mode" class="hud-pill-btn" type="button">BLITZ</button>
           <button id="btn-new-city" class="hud-pill-btn" type="button">NEW CITY</button>
@@ -337,6 +338,110 @@
           </button>
           <button id="btn-pvp-victory-leave" class="summary-btn secondary" type="button">
             LEAVE ARENA
+          </button>
+        </div>
+      </div>
+
+      <!-- Account Sign In / Sign Up / Profile Modal -->
+      <div id="account-modal" role="dialog" aria-modal="true" aria-label="Hero Account">
+        <div class="modal-header">
+          <div id="account-tabs" class="modal-tabs" role="tablist">
+            <button id="acc-tab-login" class="modal-tab active" type="button" role="tab">
+              LOG IN
+            </button>
+            <button id="acc-tab-register" class="modal-tab" type="button" role="tab">
+              SIGN UP
+            </button>
+          </div>
+          <span id="account-modal-title" class="account-modal-title hidden">HERO ACCOUNT</span>
+          <button id="btn-close-account" class="modal-close-btn" type="button" aria-label="Close">
+            ✕
+          </button>
+        </div>
+
+        <div id="acc-view-guest" class="account-view">
+          <form id="acc-auth-form" class="account-form" autocomplete="on">
+            <div class="handle-row">
+              <label class="handle-label" for="acc-username">USERNAME (3–20 CHARS)</label>
+              <input
+                id="acc-username"
+                class="account-input"
+                type="text"
+                minlength="3"
+                maxlength="20"
+                autocomplete="username"
+                spellcheck="false"
+                placeholder="superhero_01"
+                required
+              />
+            </div>
+
+            <div class="handle-row">
+              <label class="handle-label" for="acc-password">PASSWORD (MIN 6 CHARS)</label>
+              <input
+                id="acc-password"
+                class="account-input"
+                type="password"
+                minlength="6"
+                maxlength="128"
+                autocomplete="current-password"
+                placeholder="••••••••"
+                required
+              />
+            </div>
+
+            <div id="acc-handle-wrap" class="handle-row hidden">
+              <label class="handle-label" for="acc-register-handle">IN-GAME CALLSIGN</label>
+              <input
+                id="acc-register-handle"
+                class="account-input"
+                type="text"
+                maxlength="20"
+                autocomplete="nickname"
+                spellcheck="false"
+                placeholder="HERO-01"
+              />
+            </div>
+
+            <div id="acc-status-msg" class="account-status" role="status">
+              Play as Guest anytime — sign up to sync XP, level &amp; high scores across devices.
+            </div>
+
+            <button id="btn-acc-submit" class="summary-btn primary" type="submit">
+              LOG IN
+            </button>
+          </form>
+        </div>
+
+        <div id="acc-view-signedin" class="account-view hidden">
+          <div class="account-profile-banner">
+            <span class="account-verified-dot"></span>
+            <span id="acc-signed-username" class="account-signed-username">@hero</span>
+          </div>
+          <div id="acc-career-strip" class="career-strip">CAREER LV.1 · 0 XP · BEST 0</div>
+
+          <div class="handle-row">
+            <label class="handle-label" for="acc-profile-handle">IN-GAME CALLSIGN</label>
+            <div class="handle-controls">
+              <input
+                id="acc-profile-handle"
+                class="account-input"
+                type="text"
+                maxlength="20"
+                autocomplete="nickname"
+                spellcheck="false"
+                placeholder="HERO-01"
+              />
+              <button id="btn-acc-save-handle" class="handle-save-btn" type="button">SAVE</button>
+            </div>
+          </div>
+
+          <div id="acc-profile-status" class="account-status" role="status">
+            Signed in — your scores and callsign sync automatically.
+          </div>
+
+          <button id="btn-acc-logout" class="summary-btn secondary" type="button">
+            LOG OUT
           </button>
         </div>
       </div>

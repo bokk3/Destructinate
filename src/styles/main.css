@@ -1834,3 +1834,140 @@ body {
 #grip-meter.low #grip-fill {
   background: linear-gradient(90deg, #f43f5e, #fb923c);
 }
+
+/* =========================================
+ * Account Button & Modal
+ * ========================================= */
+
+.hud-pill-btn.hud-account-btn {
+  border-color: rgba(56, 249, 255, 0.55);
+  color: #7dd3fc;
+  font-weight: 900;
+}
+
+.hud-pill-btn.hud-account-btn.signed-in {
+  border-color: rgba(52, 211, 153, 0.8);
+  background: rgba(6, 78, 59, 0.82);
+  color: #6ee7b7;
+}
+
+#account-modal {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(94vw, 410px);
+  max-height: min(90vh, 580px);
+  height: fit-content;
+  padding: 18px 20px 20px;
+  border-radius: 22px;
+  background: rgba(12, 20, 38, 0.96);
+  backdrop-filter: blur(14px);
+  border: 2px solid rgba(56, 249, 255, 0.55);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78);
+  text-align: center;
+  display: none;
+  flex-direction: column;
+  z-index: 44;
+}
+
+#account-modal.visible {
+  display: flex;
+}
+
+.account-modal-title {
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #38f9ff;
+}
+
+.account-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.account-view.hidden,
+.account-modal-title.hidden,
+#account-tabs.hidden,
+#acc-handle-wrap.hidden {
+  display: none;
+}
+
+.account-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.account-input {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(15, 23, 42, 0.92);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  user-select: text;
+  -webkit-user-select: text;
+  touch-action: manipulation;
+}
+
+.account-input:focus {
+  outline: none;
+  border-color: #38f9ff;
+}
+
+.account-status {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  margin-bottom: 4px;
+}
+
+.account-status.is-error {
+  background: rgba(239, 68, 68, 0.18);
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+}
+
+.account-status.is-ok {
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  color: #6ee7b7;
+}
+
+.account-profile-banner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  align-self: center;
+  padding: 6px 14px;
+  margin-bottom: 4px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.5);
+}
+
+.account-verified-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 8px #34d399;
+}
+
+.account-signed-username {
+  font-size: 15px;
+  font-weight: 900;
+  color: #ffffff;
+  letter-spacing: 0.03em;
+}

@@ -95,6 +95,13 @@ const LEADERBOARD_TTL_SECONDS = 30;
 const ISOLATE_CACHE_TTL_MS = 15_000;
 const ID_PATTERN = /^[a-zA-Z0-9_-]{8,64}$/;
 const PVP_PEER_PATTERN = /^dst3d-[a-z0-9]{3,20}$/;
+const USERNAME_PATTERN = /^[a-zA-Z0-9_-]{3,20}$/;
+
+const SESSION_COOKIE_NAME = 'dst_session';
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
+const PBKDF2_ITERATIONS = 100_000;
+const AUTH_RATE_WINDOW_MS = 10 * 60_000;
+const AUTH_RATE_MAX_ATTEMPTS = 15;
 
 const PEER_TTL_MS = 40_000;
 const ROOM_TTL_MS = 50_000;
@@ -104,15 +111,471 @@ const ALLOWED_TARGET_KOS = [3, 5, 10];
 let memCacheJson: string | null = null;
 let memCacheExpiresAt = 0;
 let pvpSchemaReady = false;
+let authSchemaReady = false;
 const activePeers = new Map<string, PeerPresence>();
+const authRateLimiter = new Map<string, number[]>();
 
-function jsonResponse(data: unknown, status = 200): Response {
+interface AccountRow {
+  id: string;
+  player_id: string;
+  username: string;
+  username_lower: string;
+  password_hash: string;
+  password_salt: string;
+  created_at: number;
+}
+
+interface AuthenticatedUser {
+  id: string;
+  playerId: string;
+  username: string;
+  handle: string;
+}
+
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>
+): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
+      ...extraHeaders,
     },
+  });
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const len = Math.floor(hex.length / 2);
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function timingSafeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length || a.length === 0) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return bytesToHex(new Uint8Array(buf));
+}
+
+async function hashPasswordPbkdf2(password: string, saltHex: string): Promise<string> {
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const saltBytes = hexToBytes(saltHex);
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes.buffer as ArrayBuffer,
+      iterations: PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return bytesToHex(new Uint8Array(bits));
+}
+
+function generateRandomHex(numBytes: number): string {
+  const bytes = new Uint8Array(numBytes);
+  crypto.getRandomValues(bytes);
+  return bytesToHex(bytes);
+}
+
+function parseSessionCookie(request: Request): string | null {
+  const header = request.headers.get('cookie');
+  if (!header) return null;
+  const parts = header.split(';');
+  for (let i = 0; i < parts.length; i++) {
+    const [rawKey, ...rest] = parts[i].trim().split('=');
+    if (rawKey === SESSION_COOKIE_NAME) {
+      const val = rest.join('=').trim();
+      return /^[a-f0-9]{64}$/.test(val) ? val : null;
+    }
+  }
+  return null;
+}
+
+function buildSessionSetCookie(token: string | null, request: Request): string {
+  const isHttps = new URL(request.url).protocol === 'https:';
+  const secureFlag = isHttps ? '; Secure' : '';
+  if (!token) {
+    return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax${secureFlag}; Max-Age=0`;
+  }
+  return `${SESSION_COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Lax${secureFlag}; Max-Age=${SESSION_TTL_SECONDS}`;
+}
+
+function checkAuthRateLimit(request: Request): boolean {
+  const ip = request.headers.get('CF-Connecting-IP') || 'local';
+  const now = Date.now();
+  const prev = authRateLimiter.get(ip) || [];
+  const recent = prev.filter((ts) => now - ts < AUTH_RATE_WINDOW_MS);
+  if (recent.length >= AUTH_RATE_MAX_ATTEMPTS) {
+    authRateLimiter.set(ip, recent);
+    return false;
+  }
+  recent.push(now);
+  authRateLimiter.set(ip, recent);
+  if (authRateLimiter.size > 2000) {
+    authRateLimiter.clear();
+  }
+  return true;
+}
+
+async function ensureAuthTables(db: D1Database): Promise<void> {
+  if (authSchemaReady) return;
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS accounts (
+        id TEXT PRIMARY KEY,
+        player_id TEXT NOT NULL UNIQUE,
+        username TEXT NOT NULL,
+        username_lower TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        password_salt TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )`
+    )
+    .run();
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      )`
+    )
+    .run();
+  await db
+    .prepare('CREATE INDEX IF NOT EXISTS idx_sessions_account ON sessions(account_id)')
+    .run();
+  await db
+    .prepare('CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)')
+    .run();
+  authSchemaReady = true;
+}
+
+async function resolveSession(
+  request: Request,
+  env: Env
+): Promise<{ user: AuthenticatedUser; profile: PlayerRow } | null> {
+  const rawToken = parseSessionCookie(request);
+  if (!rawToken) return null;
+
+  await ensureAuthTables(env.DB);
+  const tokenHash = await sha256Hex(rawToken);
+  const now = Date.now();
+
+  const row = await env.DB.prepare(
+    `SELECT a.id AS account_id, a.player_id, a.username,
+            p.handle, p.total_xp, p.level, p.best_score, p.created_at,
+            s.expires_at
+     FROM sessions s
+     INNER JOIN accounts a ON a.id = s.account_id
+     LEFT JOIN players p ON p.id = a.player_id
+     WHERE s.token_hash = ?`
+  )
+    .bind(tokenHash)
+    .first<{
+      account_id: string;
+      player_id: string;
+      username: string;
+      handle: string | null;
+      total_xp: number | null;
+      level: number | null;
+      best_score: number | null;
+      created_at: number | null;
+      expires_at: number;
+    }>();
+
+  if (!row) return null;
+  if (row.expires_at <= now) {
+    await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
+    return null;
+  }
+
+  const handle = row.handle || row.username;
+  const profile: PlayerRow = {
+    id: row.player_id,
+    handle,
+    total_xp: row.total_xp ?? 0,
+    level: row.level ?? 1,
+    best_score: row.best_score ?? 0,
+    created_at: row.created_at ?? now,
+  };
+
+  return {
+    user: {
+      id: row.account_id,
+      playerId: row.player_id,
+      username: row.username,
+      handle,
+    },
+    profile,
+  };
+}
+
+async function createSessionForAccount(
+  db: D1Database,
+  accountId: string,
+  now: number
+): Promise<string> {
+  const rawToken = generateRandomHex(32);
+  const tokenHash = await sha256Hex(rawToken);
+  const expiresAt = now + SESSION_TTL_SECONDS * 1000;
+  await db
+    .prepare(
+      'INSERT INTO sessions (token_hash, account_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
+    )
+    .bind(tokenHash, accountId, expiresAt, now)
+    .run();
+  // Best-effort prune expired sessions
+  void db.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now).run();
+  return rawToken;
+}
+
+async function handleAuthRegister(request: Request, env: Env): Promise<Response> {
+  if (!checkAuthRateLimit(request)) {
+    return jsonResponse({ error: 'Too many attempts. Try again in a few minutes.' }, 429);
+  }
+
+  let body: {
+    username?: unknown;
+    password?: unknown;
+    handle?: unknown;
+    guestPlayerId?: unknown;
+  };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return jsonResponse({ error: 'Invalid JSON body' }, 400);
+  }
+
+  const username = typeof body?.username === 'string' ? body.username.trim() : '';
+  if (!USERNAME_PATTERN.test(username)) {
+    return jsonResponse(
+      { error: 'Username must be 3–20 characters (letters, numbers, _ or -).' },
+      400
+    );
+  }
+
+  const password = typeof body?.password === 'string' ? body.password : '';
+  if (password.length < 6 || password.length > 128) {
+    return jsonResponse({ error: 'Password must be between 6 and 128 characters.' }, 400);
+  }
+
+  const handle = sanitizeHandle(body?.handle) || username;
+  const usernameLower = username.toLowerCase();
+
+  await ensureAuthTables(env.DB);
+
+  const existing = await env.DB.prepare('SELECT id FROM accounts WHERE username_lower = ?')
+    .bind(usernameLower)
+    .first<{ id: string }>();
+  if (existing) {
+    return jsonResponse({ error: 'That username is already taken.' }, 409);
+  }
+
+  const now = Date.now();
+  const accountId = crypto.randomUUID();
+  const saltHex = generateRandomHex(16);
+  const passwordHash = await hashPasswordPbkdf2(password, saltHex);
+
+  // Seamlessly link anonymous guest progress if valid & not already claimed by another account
+  let playerId: string = crypto.randomUUID();
+  let existingGuestPlayer: PlayerRow | null = null;
+  if (typeof body?.guestPlayerId === 'string' && ID_PATTERN.test(body.guestPlayerId)) {
+    const claimed = await env.DB.prepare('SELECT id FROM accounts WHERE player_id = ?')
+      .bind(body.guestPlayerId)
+      .first<{ id: string }>();
+    if (!claimed) {
+      const guestRow = await env.DB.prepare(
+        'SELECT id, handle, total_xp, level, best_score, created_at FROM players WHERE id = ?'
+      )
+        .bind(body.guestPlayerId)
+        .first<PlayerRow>();
+      if (guestRow) {
+        playerId = guestRow.id;
+        existingGuestPlayer = guestRow;
+      }
+    }
+  }
+
+  const playerStmt = existingGuestPlayer
+    ? env.DB.prepare('UPDATE players SET handle = ? WHERE id = ?').bind(handle, playerId)
+    : env.DB.prepare(
+        'INSERT INTO players (id, handle, total_xp, level, best_score, created_at) VALUES (?, ?, 0, 1, 0, ?)'
+      ).bind(playerId, handle, now);
+
+  const accountStmt = env.DB.prepare(
+    `INSERT INTO accounts (id, player_id, username, username_lower, password_hash, password_salt, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).bind(accountId, playerId, username, usernameLower, passwordHash, saltHex, now);
+
+  await env.DB.batch([playerStmt, accountStmt]);
+
+  const rawToken = await createSessionForAccount(env.DB, accountId, now);
+  const profile: PlayerRow = existingGuestPlayer
+    ? { ...existingGuestPlayer, handle }
+    : { id: playerId, handle, total_xp: 0, level: 1, best_score: 0, created_at: now };
+
+  return jsonResponse(
+    {
+      authenticated: true,
+      user: { id: accountId, playerId, username, handle },
+      profile,
+    },
+    201,
+    { 'set-cookie': buildSessionSetCookie(rawToken, request) }
+  );
+}
+
+async function handleAuthLogin(request: Request, env: Env): Promise<Response> {
+  if (!checkAuthRateLimit(request)) {
+    return jsonResponse({ error: 'Too many attempts. Try again in a few minutes.' }, 429);
+  }
+
+  let body: { username?: unknown; password?: unknown };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return jsonResponse({ error: 'Invalid JSON body' }, 400);
+  }
+
+  const username = typeof body?.username === 'string' ? body.username.trim() : '';
+  const password = typeof body?.password === 'string' ? body.password : '';
+  if (!username || !password) {
+    return jsonResponse({ error: 'Enter your username and password.' }, 400);
+  }
+
+  await ensureAuthTables(env.DB);
+  const account = await env.DB.prepare(
+    'SELECT id, player_id, username, username_lower, password_hash, password_salt, created_at FROM accounts WHERE username_lower = ?'
+  )
+    .bind(username.toLowerCase())
+    .first<AccountRow>();
+
+  if (!account) {
+    return jsonResponse({ error: 'Invalid username or password.' }, 401);
+  }
+
+  const computedHash = await hashPasswordPbkdf2(password, account.password_salt);
+  if (!timingSafeEqualHex(computedHash, account.password_hash)) {
+    return jsonResponse({ error: 'Invalid username or password.' }, 401);
+  }
+
+  const now = Date.now();
+  const rawToken = await createSessionForAccount(env.DB, account.id, now);
+  const playerRow = await env.DB.prepare(
+    'SELECT id, handle, total_xp, level, best_score, created_at FROM players WHERE id = ?'
+  )
+    .bind(account.player_id)
+    .first<PlayerRow>();
+
+  const profile: PlayerRow = playerRow ?? {
+    id: account.player_id,
+    handle: account.username,
+    total_xp: 0,
+    level: 1,
+    best_score: 0,
+    created_at: account.created_at,
+  };
+
+  return jsonResponse(
+    {
+      authenticated: true,
+      user: {
+        id: account.id,
+        playerId: account.player_id,
+        username: account.username,
+        handle: profile.handle,
+      },
+      profile,
+    },
+    200,
+    { 'set-cookie': buildSessionSetCookie(rawToken, request) }
+  );
+}
+
+async function handleAuthLogout(request: Request, env: Env): Promise<Response> {
+  const rawToken = parseSessionCookie(request);
+  if (rawToken) {
+    await ensureAuthTables(env.DB);
+    const tokenHash = await sha256Hex(rawToken);
+    await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run();
+  }
+  return jsonResponse({ ok: true, authenticated: false }, 200, {
+    'set-cookie': buildSessionSetCookie(null, request),
+  });
+}
+
+async function handleAuthMe(request: Request, env: Env): Promise<Response> {
+  const session = await resolveSession(request, env);
+  if (!session) {
+    return jsonResponse({ authenticated: false, user: null, profile: null });
+  }
+  return jsonResponse({
+    authenticated: true,
+    user: session.user,
+    profile: session.profile,
+  });
+}
+
+async function handleAuthUpdateHandle(request: Request, env: Env): Promise<Response> {
+  const session = await resolveSession(request, env);
+  if (!session) {
+    return jsonResponse({ error: 'Sign in to update your account callsign.' }, 401);
+  }
+  let body: { handle?: unknown };
+  try {
+    body = (await request.json()) as { handle?: unknown };
+  } catch {
+    return jsonResponse({ error: 'Invalid JSON body' }, 400);
+  }
+  const nextHandle = sanitizeHandle(body?.handle);
+  if (!nextHandle) {
+    return jsonResponse({ error: 'Callsign must be 1–20 characters.' }, 400);
+  }
+
+  await env.DB.prepare('UPDATE players SET handle = ? WHERE id = ?')
+    .bind(nextHandle, session.user.playerId)
+    .run();
+
+  memCacheJson = null;
+  memCacheExpiresAt = 0;
+  if (env.LEADERBOARD_KV) {
+    await env.LEADERBOARD_KV.delete(LEADERBOARD_CACHE_KEY);
+  }
+
+  return jsonResponse({
+    handle: nextHandle,
+    user: { ...session.user, handle: nextHandle },
+    profile: { ...session.profile, handle: nextHandle },
   });
 }
 
@@ -332,8 +795,22 @@ async function handlePostScore(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ error: 'Invalid payload' }, 400);
   }
 
-  if (typeof body.playerId !== 'string' || !ID_PATTERN.test(body.playerId)) {
-    return jsonResponse({ error: 'Invalid playerId' }, 400);
+  const session = await resolveSession(request, env);
+  let targetPlayerId: string;
+  if (session) {
+    targetPlayerId = session.user.playerId;
+  } else {
+    if (typeof body.playerId !== 'string' || !ID_PATTERN.test(body.playerId)) {
+      return jsonResponse({ error: 'Invalid playerId' }, 400);
+    }
+    await ensureAuthTables(env.DB);
+    const owned = await env.DB.prepare('SELECT id FROM accounts WHERE player_id = ?')
+      .bind(body.playerId)
+      .first<{ id: string }>();
+    if (owned) {
+      return jsonResponse({ error: 'Sign in required to submit scores for this account' }, 401);
+    }
+    targetPlayerId = body.playerId;
   }
 
   const handle = sanitizeHandle(body.handle);
@@ -362,13 +839,13 @@ async function handlePostScore(request: Request, env: Env): Promise<Response> {
   const existingPlayer = await env.DB.prepare(
     'SELECT id, handle, total_xp, level, best_score, created_at FROM players WHERE id = ?'
   )
-    .bind(body.playerId)
+    .bind(targetPlayerId)
     .first<PlayerRow>();
 
   const existingRun = await env.DB.prepare(
     'SELECT id, score FROM runs WHERE id = ? AND player_id = ?'
   )
-    .bind(runId, body.playerId)
+    .bind(runId, targetPlayerId)
     .first<ExistingRunRow>();
 
   let resultProfile: PlayerRow;
@@ -377,11 +854,11 @@ async function handlePostScore(request: Request, env: Env): Promise<Response> {
   if (existingRun) {
     // Idempotent retry or callsign update after run finish: update handle without double-counting XP
     await env.DB.prepare('UPDATE players SET handle = ? WHERE id = ?')
-      .bind(handle, body.playerId)
+      .bind(handle, targetPlayerId)
       .run();
 
     resultProfile = {
-      id: body.playerId,
+      id: targetPlayerId,
       handle,
       total_xp: existingPlayer?.total_xp ?? xpGain,
       level: existingPlayer?.level ?? computeLevelFromXp(xpGain),
@@ -398,16 +875,16 @@ async function handlePostScore(request: Request, env: Env): Promise<Response> {
     const playerStmt = existingPlayer
       ? env.DB.prepare(
           'UPDATE players SET handle = ?, total_xp = ?, level = ?, best_score = ? WHERE id = ?'
-        ).bind(handle, nextTotalXp, nextLevel, nextBestScore, body.playerId)
+        ).bind(handle, nextTotalXp, nextLevel, nextBestScore, targetPlayerId)
       : env.DB.prepare(
           'INSERT INTO players (id, handle, total_xp, level, best_score, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-        ).bind(body.playerId, handle, nextTotalXp, nextLevel, nextBestScore, now);
+        ).bind(targetPlayerId, handle, nextTotalXp, nextLevel, nextBestScore, now);
 
     const runStmt = env.DB.prepare(
       'INSERT INTO runs (id, player_id, seed, score, max_combo, buildings_collapsed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).bind(
       runId,
-      body.playerId,
+      targetPlayerId,
       body.seed,
       body.score,
       body.maxCombo,
@@ -418,7 +895,7 @@ async function handlePostScore(request: Request, env: Env): Promise<Response> {
     await env.DB.batch([playerStmt, runStmt]);
 
     resultProfile = {
-      id: body.playerId,
+      id: targetPlayerId,
       handle,
       total_xp: nextTotalXp,
       level: nextLevel,
@@ -1092,6 +1569,26 @@ export default {
           if (request.method === 'POST') {
             return await handlePresencePost(request, env);
           }
+        }
+
+        if (pathname === '/api/auth/register' && request.method === 'POST') {
+          return await handleAuthRegister(request, env);
+        }
+
+        if (pathname === '/api/auth/login' && request.method === 'POST') {
+          return await handleAuthLogin(request, env);
+        }
+
+        if (pathname === '/api/auth/logout' && request.method === 'POST') {
+          return await handleAuthLogout(request, env);
+        }
+
+        if (pathname === '/api/auth/me' && request.method === 'GET') {
+          return await handleAuthMe(request, env);
+        }
+
+        if (pathname === '/api/auth/handle' && request.method === 'POST') {
+          return await handleAuthUpdateHandle(request, env);
         }
 
         if (pathname === '/api/score' && request.method === 'POST') {

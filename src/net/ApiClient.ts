@@ -9,6 +9,20 @@ export interface PlayerProfile {
   created_at: number;
 }
 
+export interface AuthUser {
+  id: string;
+  playerId: string;
+  username: string;
+  handle: string;
+}
+
+export interface AuthResult {
+  ok: boolean;
+  user: AuthUser | null;
+  profile: PlayerProfile;
+  error?: string;
+}
+
 export interface LeaderboardEntry {
   id: string;
   player_id: string;
@@ -68,14 +82,37 @@ function sanitizeHandle(raw: string): string {
 }
 
 export class ApiClient {
-  readonly playerId: string;
+  playerId: string;
   private handle: string;
   private profile: PlayerProfile;
+  private authUser: AuthUser | null = null;
 
   constructor() {
     this.playerId = this.loadOrCreatePlayerId();
     this.handle = this.loadOrCreateHandle();
     this.profile = this.loadCachedProfile();
+  }
+
+  getAuthUser(): AuthUser | null {
+    return this.authUser;
+  }
+
+  isSignedIn(): boolean {
+    return this.authUser !== null;
+  }
+
+  private adoptAccount(user: AuthUser, profile: PlayerProfile): void {
+    this.authUser = user;
+    this.playerId = user.playerId;
+    this.handle = sanitizeHandle(profile.handle || user.handle || user.username);
+    this.profile = { ...profile, handle: this.handle };
+    try {
+      localStorage.setItem(STORAGE_PLAYER_ID, this.playerId);
+      localStorage.setItem(STORAGE_HANDLE, this.handle);
+      localStorage.setItem(STORAGE_PROFILE_CACHE, JSON.stringify(this.profile));
+    } catch {
+      // ignore
+    }
   }
 
   private loadOrCreatePlayerId(): string {
@@ -158,11 +195,197 @@ export class ApiClient {
     return this.profile;
   }
 
+  async loadAuthSession(): Promise<{
+    authenticated: boolean;
+    user: AuthUser | null;
+    profile: PlayerProfile;
+    offline: boolean;
+  }> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 4000);
+    try {
+      const res = await fetch('/api/auth/me', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as {
+        authenticated: boolean;
+        user: AuthUser | null;
+        profile: PlayerProfile | null;
+      };
+      if (data.authenticated && data.user && data.profile) {
+        this.adoptAccount(data.user, data.profile);
+        return { authenticated: true, user: this.authUser, profile: this.profile, offline: false };
+      }
+      this.authUser = null;
+      const fallback = await this.loadProfile();
+      return {
+        authenticated: false,
+        user: null,
+        profile: fallback.profile,
+        offline: fallback.offline,
+      };
+    } catch {
+      return {
+        authenticated: this.authUser !== null,
+        user: this.authUser,
+        profile: this.profile,
+        offline: true,
+      };
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  async registerAccount(
+    username: string,
+    password: string,
+    handle?: string
+  ): Promise<AuthResult> {
+    try {
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          username: username.trim(),
+          password,
+          handle: handle?.trim() || this.handle,
+          guestPlayerId: this.authUser ? undefined : this.playerId,
+        }),
+      });
+      const data = (await res.json()) as {
+        user?: AuthUser;
+        profile?: PlayerProfile;
+        error?: string;
+      };
+      if (!res.ok || !data.user || !data.profile) {
+        return {
+          ok: false,
+          user: this.authUser,
+          profile: this.profile,
+          error: data.error || `Sign up failed (HTTP ${res.status})`,
+        };
+      }
+      this.adoptAccount(data.user, data.profile);
+      return { ok: true, user: this.authUser, profile: this.profile };
+    } catch {
+      return {
+        ok: false,
+        user: this.authUser,
+        profile: this.profile,
+        error: 'Account server unreachable. Try again when online.',
+      };
+    }
+  }
+
+  async loginAccount(username: string, password: string): Promise<AuthResult> {
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: username.trim(), password }),
+      });
+      const data = (await res.json()) as {
+        user?: AuthUser;
+        profile?: PlayerProfile;
+        error?: string;
+      };
+      if (!res.ok || !data.user || !data.profile) {
+        return {
+          ok: false,
+          user: this.authUser,
+          profile: this.profile,
+          error: data.error || `Login failed (HTTP ${res.status})`,
+        };
+      }
+      this.adoptAccount(data.user, data.profile);
+      return { ok: true, user: this.authUser, profile: this.profile };
+    } catch {
+      return {
+        ok: false,
+        user: this.authUser,
+        profile: this.profile,
+        error: 'Account server unreachable. Try again when online.',
+      };
+    }
+  }
+
+  async logoutAccount(): Promise<{ profile: PlayerProfile }> {
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+    } catch {
+      // ignore offline logout error
+    }
+    this.authUser = null;
+    const freshGuestId = generateSafeId();
+    const suffix = freshGuestId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() || '01';
+    this.playerId = freshGuestId;
+    this.handle = `HERO-${suffix}`;
+    this.profile = {
+      id: this.playerId,
+      handle: this.handle,
+      total_xp: 0,
+      level: 1,
+      best_score: 0,
+      created_at: 0,
+    };
+    try {
+      localStorage.setItem(STORAGE_PLAYER_ID, this.playerId);
+      localStorage.setItem(STORAGE_HANDLE, this.handle);
+      localStorage.setItem(STORAGE_PROFILE_CACHE, JSON.stringify(this.profile));
+    } catch {
+      // ignore
+    }
+    return { profile: this.profile };
+  }
+
+  async saveAccountHandle(
+    nextHandle: string
+  ): Promise<{ ok: boolean; handle: string; profile: PlayerProfile; error?: string }> {
+    const cleaned = this.setHandle(nextHandle);
+    if (!this.authUser) {
+      return { ok: true, handle: cleaned, profile: this.profile };
+    }
+    try {
+      const res = await fetch('/api/auth/handle', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ handle: cleaned }),
+      });
+      const data = (await res.json()) as {
+        user?: AuthUser;
+        profile?: PlayerProfile;
+        error?: string;
+      };
+      if (!res.ok || !data.user || !data.profile) {
+        return {
+          ok: false,
+          handle: cleaned,
+          profile: this.profile,
+          error: data.error || 'Could not save callsign to account',
+        };
+      }
+      this.adoptAccount(data.user, data.profile);
+      return { ok: true, handle: this.handle, profile: this.profile };
+    } catch {
+      return { ok: true, handle: cleaned, profile: this.profile };
+    }
+  }
+
   async loadProfile(): Promise<{ profile: PlayerProfile; offline: boolean }> {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 4000);
     try {
       const res = await fetch(`/api/profile/${encodeURIComponent(this.playerId)}`, {
+        credentials: 'same-origin',
         signal: controller.signal,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -185,6 +408,7 @@ export class ApiClient {
     try {
       const res = await fetch('/api/score', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(payload),
         signal: controller.signal,
