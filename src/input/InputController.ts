@@ -9,6 +9,7 @@ import type {
   PunchCmd,
   WallKickCmd,
 } from '../sim/protocol';
+import { isUnlocked } from '../sim/progression';
 import type { INetworkTransport } from '../sim/transport';
 import type { PlayerSimState } from '../sim/types';
 
@@ -105,6 +106,7 @@ export class InputController {
   private slamQueued = false;
   private fireQueued = false;
   private lastHudAmmo = -1;
+  private lastHudLevel = -1;
   private dashQueued = false;
   private ultQueued = false;
 
@@ -707,6 +709,16 @@ export class InputController {
     if (dashPips !== this.lastHudDashPips) {
       this.lastHudDashPips = dashPips;
       this.hud.btnDashSub.textContent = formatDashPips(dashPips, player.maxAirDashes);
+    }
+
+    if (player.level !== this.lastHudLevel) {
+      this.lastHudLevel = player.level;
+      const lv = player.level;
+      this.hud.btnPunch.classList.toggle('locked', !isUnlocked('punch', lv));
+      this.hud.btnDash.classList.toggle('locked', !isUnlocked('dash', lv));
+      this.hud.btnSlam.classList.toggle('locked', !isUnlocked('slam', lv));
+      this.hud.btnFire.classList.toggle('locked', !isUnlocked('gun', lv));
+      this.hud.btnUlt.classList.toggle('locked', !isUnlocked('overdrive', lv));
     }
 
     if (player.ammo !== this.lastHudAmmo) {

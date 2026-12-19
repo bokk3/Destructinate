@@ -13,7 +13,12 @@ import { ARENA_HALF_EXTENT, CELL_SIZE } from '../shared/constants';
 import { getHeroPalette } from '../shared/heroPalettes';
 import { CellKind } from '../sim/CityTypes';
 import type { Simulation } from '../sim/Simulation';
-import { getComboMultiplier, xpForLevel } from '../sim/progression';
+import {
+  ABILITY_LABEL,
+  abilitiesUnlockedAt,
+  getComboMultiplier,
+  xpForLevel,
+} from '../sim/progression';
 import type { DestructionEvent, HeroActionEvent } from '../sim/protocol';
 import type { RunMode } from '../sim/types';
 
@@ -1393,7 +1398,13 @@ export class HudController {
         this.showStyleCallout('VAULT TRUCK JACKPOT! +750 XP');
         this.spawnPopup('+750 XP JACKPOT!', ev.pos[0], ev.pos[1] + 2.0, ev.pos[2], 'gold');
       } else if (ev.type === 'level_up') {
-        this.showStyleCallout(`LEVEL ${Math.round(ev.power)} UPGRADE!`);
+        const lvl = Math.round(ev.power);
+        const unlocked = abilitiesUnlockedAt(lvl).map((a) => ABILITY_LABEL[a]);
+        this.showStyleCallout(
+          unlocked.length > 0
+            ? `LEVEL ${lvl}: ${unlocked.join(' + ')} UNLOCKED!`
+            : `LEVEL ${lvl} UPGRADE!`
+        );
       }
     }
 

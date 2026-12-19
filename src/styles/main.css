@@ -1801,3 +1801,8 @@ body {
     display: none;
   }
 }
+
+/* Progression: abilities stay hidden until unlocked */
+.action-btn.locked {
+  display: none;
+}

@@ -32,3 +32,55 @@ export function getHeroLevelStats(level: number): HeroLevelStats {
     punchDamage: level >= 6 ? 3 : 2,
   };
 }
+
+/** Abilities gated behind hero level. Level 1 = jump (and landing stomp) only. */
+export type Ability = 'punch' | 'doubleJump' | 'dash' | 'wallKick' | 'slam' | 'gun' | 'quadJump' | 'overdrive';
+
+export const ABILITY_UNLOCK_LEVEL: Record<Ability, number> = {
+  punch: 2,
+  doubleJump: 3,
+  dash: 4,
+  wallKick: 5,
+  slam: 6,
+  gun: 7,
+  quadJump: 8,
+  overdrive: 9,
+};
+
+export const ABILITY_LABEL: Record<Ability, string> = {
+  punch: 'PUNCH',
+  doubleJump: 'DOUBLE JUMP',
+  dash: 'AIR DASH',
+  wallKick: 'WALL KICK',
+  slam: 'GROUND SLAM + TRIPLE JUMP',
+  gun: 'BLASTER',
+  quadJump: 'QUAD JUMP',
+  overdrive: 'HYPERNOVA OVERDRIVE',
+};
+
+export function isUnlocked(ability: Ability, level: number): boolean {
+  return level >= ABILITY_UNLOCK_LEVEL[ability];
+}
+
+/** Ability (if any) that unlocks exactly at this level, for level-up callouts. */
+export function abilitiesUnlockedAt(level: number): Ability[] {
+  return (Object.keys(ABILITY_UNLOCK_LEVEL) as Ability[]).filter(
+    (a) => ABILITY_UNLOCK_LEVEL[a] === level
+  );
+}
+
+export function maxJumpsForLevel(level: number): number {
+  if (level >= ABILITY_UNLOCK_LEVEL.quadJump) return 4;
+  if (level >= ABILITY_UNLOCK_LEVEL.slam) return 3;
+  if (level >= ABILITY_UNLOCK_LEVEL.doubleJump) return 2;
+  return 1;
+}
+
+export function maxAirDashesForLevel(level: number): number {
+  return isUnlocked('dash', level) ? 2 : 0;
+}
+
+/** Jump launch speed grows with experience (apex is its square: ~38% at level 1, full by level ~8). */
+export function jumpPowerMult(level: number): number {
+  return Math.min(1.12, 0.62 + Math.max(0, level - 1) * 0.055);
+}

@@ -25,7 +25,15 @@ import { CityWorld } from './CityWorld';
 import { DebrisPool } from './DebrisPool';
 import { TrafficSystem, type TrafficHitResult } from './TrafficSystem';
 import { Mulberry32 } from './prng';
-import { getComboMultiplier, getHeroLevelStats, levelFromXp } from './progression';
+import {
+  getComboMultiplier,
+  getHeroLevelStats,
+  isUnlocked,
+  jumpPowerMult,
+  levelFromXp,
+  maxAirDashesForLevel,
+  maxJumpsForLevel,
+} from './progression';
 import type { DamageType, DestructionEvent, HeroActionEvent, PlayerCommand } from './protocol';
 import {
   CellDamageState,
@@ -230,6 +238,8 @@ export class Simulation {
     if (p.dashCooldown > 0) p.dashCooldown = Math.max(0, p.dashCooldown - FIXED_DT);
     if (p.punchAnimTimer > 0) p.punchAnimTimer = Math.max(0, p.punchAnimTimer - FIXED_DT);
     if (p.fireCooldown > 0) p.fireCooldown = Math.max(0, p.fireCooldown - FIXED_DT);
+    p.maxJumps = maxJumpsForLevel(p.level);
+    p.maxAirDashes = maxAirDashesForLevel(p.level);
     if (p.overdriveTimer > 0) p.overdriveTimer = Math.max(0, p.overdriveTimer - FIXED_DT);
     if (p.jumpBoostTimer > 0) p.jumpBoostTimer = Math.max(0, p.jumpBoostTimer - FIXED_DT);
     if (this.coyoteTimer > 0) this.coyoteTimer = Math.max(0, this.coyoteTimer - FIXED_DT);
@@ -265,7 +275,13 @@ export class Simulation {
         p.jumpCharge = Math.max(0, p.jumpCharge - FIXED_DT * 6.0);
       }
 
+      const wasAirborne = !p.grounded;
+      const wasSlamming = p.isSlamming;
+      const preVy = p.vel[1];
       this.integratePlayer();
+      if (wasAirborne && p.grounded && !wasSlamming && preVy < -9) {
+        this.landingStomp(-preVy);
+      }
     } else {
       p.jumpCharge = 0;
       p.dashTimer = 0;
@@ -1263,9 +1279,64 @@ export class Simulation {
     });
   }
 
+  /** Level-gated abilities: a command for a locked ability is ignored. */
+  private isCommandUnlocked(cmd: PlayerCommand, level: number): boolean {
+    switch (cmd.type) {
+      case 'punch':
+        return cmd.airSlam ? isUnlocked('slam', level) : isUnlocked('punch', level);
+      case 'dash':
+        return isUnlocked('dash', level);
+      case 'wallkick':
+        return isUnlocked('wallKick', level);
+      case 'overdrive':
+        return isUnlocked('overdrive', level);
+      case 'fire':
+        return isUnlocked('gun', level);
+      default:
+        return true;
+    }
+  }
+
+  /** Jump-only starting power: landing from a real fall shakes nearby props and cells, scaled by impact speed. */
+  private landingStomp(fallSpeed: number): void {
+    const p = this.state.player;
+    const power = Math.min(1, (fallSpeed - 9) / 26);
+    const radius = 2.6 + power * 2.4;
+    this.impactScratch[0] = p.pos[0];
+    this.impactScratch[1] = p.pos[1] + 0.5;
+    this.impactScratch[2] = p.pos[2];
+    const res = this.city.applyRadialDamage(
+      this.impactScratch,
+      radius,
+      1,
+      6 + power * 8,
+      p.actorId,
+      'punch',
+      this.state.tick,
+      this.events,
+      this.debris,
+      this.rng,
+      this.queryScratch
+    );
+    if (res.xpEarned > 0) {
+      this.awardXp(res.xpEarned, this.comboStepsFromHits(res.hitCount));
+    }
+    this.recordWorldRadial(this.impactScratch, radius, 1, 6 + power * 8, 'punch');
+    this.checkPvpSphereHit(p.pos[0], p.pos[1] + 0.8, p.pos[2], radius, 6 + Math.round(power * 8), 0, 1, 0, 10, 6, 'stomp');
+    this.actionEvents.push({
+      type: 'punch',
+      tick: this.state.tick,
+      actorId: p.actorId,
+      pos: [p.pos[0], p.pos[1], p.pos[2]],
+      power: 0.25 + power * 0.4,
+    });
+  }
+
   private applyCommand(cmd: PlayerCommand): void {
     const p = this.state.player;
     if (cmd.actorId !== p.actorId) return;
+    if (!this.isCommandUnlocked(cmd, p.level)) return;
+    const jumpMult = jumpPowerMult(p.level);
 
     const stats = getHeroLevelStats(p.level);
     const odSpeedMult = p.overdriveTimer > 0 ? 1.32 : 1.0;
@@ -1361,7 +1432,8 @@ export class Simulation {
 
           const charge = Math.max(0, Math.min(1, cmd.chargeRatio));
           const odBoost = p.overdriveTimer > 0 ? 4.5 : 0;
-          p.vel[1] = HERO_JUMP_IMPULSE + stats.superJumpBonus * 0.12 + charge * 6.0 + odBoost;
+          p.vel[1] =
+            (HERO_JUMP_IMPULSE + stats.superJumpBonus * 0.12 + charge * 6.0 + odBoost) * jumpMult;
 
           this.actionEvents.push({
             type: 'jump',
@@ -1378,7 +1450,7 @@ export class Simulation {
           p.jumpBoostTimer = 0.2;
           p.jumpCharge = stage / p.maxJumps;
 
-          const baseVy = stage === 2 ? 21.5 : stage === 3 ? 23.8 : 26.8;
+          const baseVy = (stage === 2 ? 21.5 : stage === 3 ? 23.8 : 26.8) * jumpMult;
           const odBoost = p.overdriveTimer > 0 ? 4.0 : 0;
           p.vel[1] = Math.max(p.vel[1] * 0.28 + baseVy, baseVy) + odBoost;
 
