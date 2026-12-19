@@ -235,6 +235,19 @@ export class Simulation {
   }
 
   /**
+   * Restores persisted account/career XP & unlocked ability tier for Free Roam / PvP.
+   */
+  applyPersistedCareer(totalXp: number, forceExact = false): void {
+    const safeXp = Math.max(0, Math.floor(Number.isFinite(totalXp) ? totalXp : 0));
+    const p = this.state.player;
+    p.xp = forceExact ? safeXp : Math.max(p.xp, safeXp);
+    p.level = levelFromXp(p.xp);
+    p.maxJumps = maxJumpsForLevel(p.level);
+    p.maxAirDashes = maxAirDashesForLevel(p.level);
+    p.airDashesLeft = p.maxAirDashes;
+  }
+
+  /**
    * Advances deterministic simulation by one fixed 60Hz tick.
    * Zero heap allocations in the steady-state loop.
    */

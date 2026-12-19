@@ -1225,19 +1225,33 @@ async function handlePostProgress(request: Request, env: Env): Promise<Response>
   const now = Date.now();
   const handle = sanitizeHandle(body?.handle) || session?.user.handle || 'Hero';
 
-  // Ensure a players row exists so PvP/Career scoreboard joins always resolve handle
-  const existingPlayer = await env.DB.prepare('SELECT id FROM players WHERE id = ?')
+  // Ensure players row exists and keep total_xp / level / best_score synced in real time
+  const existingPlayer = await env.DB.prepare(
+    'SELECT id, handle, total_xp, level, best_score, created_at FROM players WHERE id = ?'
+  )
     .bind(targetPlayerId)
-    .first<{ id: string }>();
-  if (!existingPlayer) {
-    await env.DB.prepare(
-      'INSERT OR IGNORE INTO players (id, handle, total_xp, level, best_score, created_at) VALUES (?, ?, 0, 1, 0, ?)'
-    )
-      .bind(targetPlayerId, handle, now)
-      .run();
-  }
+    .first<PlayerRow>();
 
-  await env.DB.prepare(
+  const nextTotalXp = Math.max(
+    existingPlayer?.total_xp ?? 0,
+    progressState.stats.totalXpEarned
+  );
+  const nextLevel = computeLevelFromXp(nextTotalXp);
+  const nextBestScore = Math.max(
+    existingPlayer?.best_score ?? 0,
+    progressState.stats.bestRunScore
+  );
+  const resolvedHandle = existingPlayer?.handle || handle;
+
+  const playerUpsertStmt = existingPlayer
+    ? env.DB.prepare(
+        'UPDATE players SET total_xp = ?, level = ?, best_score = ? WHERE id = ?'
+      ).bind(nextTotalXp, nextLevel, nextBestScore, targetPlayerId)
+    : env.DB.prepare(
+        'INSERT INTO players (id, handle, total_xp, level, best_score, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ).bind(targetPlayerId, resolvedHandle, nextTotalXp, nextLevel, nextBestScore, now);
+
+  const progressUpsertStmt = env.DB.prepare(
     `INSERT INTO player_progress
       (player_id, stats_json, completed_missions_json, unlocked_achievements_json,
        missions_completed, achievements_unlocked, pvp_kos, pvp_wins, updated_at)
@@ -1251,24 +1265,33 @@ async function handlePostProgress(request: Request, env: Env): Promise<Response>
        pvp_kos = excluded.pvp_kos,
        pvp_wins = excluded.pvp_wins,
        updated_at = excluded.updated_at`
-  )
-    .bind(
-      targetPlayerId,
-      JSON.stringify(progressState.stats),
-      JSON.stringify(progressState.completedMissions),
-      JSON.stringify(progressState.unlockedAchievements),
-      progressState.completedMissions.length,
-      progressState.unlockedAchievements.length,
-      progressState.stats.pvpKos,
-      progressState.stats.pvpWins,
-      now
-    )
-    .run();
+  ).bind(
+    targetPlayerId,
+    JSON.stringify(progressState.stats),
+    JSON.stringify(progressState.completedMissions),
+    JSON.stringify(progressState.unlockedAchievements),
+    progressState.completedMissions.length,
+    progressState.unlockedAchievements.length,
+    progressState.stats.pvpKos,
+    progressState.stats.pvpWins,
+    now
+  );
+
+  await env.DB.batch([playerUpsertStmt, progressUpsertStmt]);
 
   scoreboardCacheJson = null;
   scoreboardCacheExpiresAt = 0;
 
-  return jsonResponse({ ok: true, progress: progressState });
+  const updatedProfile: PlayerRow = {
+    id: targetPlayerId,
+    handle: resolvedHandle,
+    total_xp: nextTotalXp,
+    level: nextLevel,
+    best_score: nextBestScore,
+    created_at: existingPlayer?.created_at ?? now,
+  };
+
+  return jsonResponse({ ok: true, progress: progressState, profile: updatedProfile });
 }
 
 async function handleGetScoreboard(env: Env): Promise<Response> {

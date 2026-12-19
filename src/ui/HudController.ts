@@ -86,6 +86,7 @@ export interface HudCallbacks {
   onPvpLeave: () => Promise<void>;
   onPvpRematch: () => void;
   onHandleChanged: (newHandle: string) => void;
+  onAccountProfileSynced: (profile: PlayerProfile, isLogout: boolean) => void;
   isPvpHost: () => boolean;
   isPvpInMatch: () => boolean;
 }
@@ -898,6 +899,7 @@ export class HudController {
       this.handleInputEl.value = resolvedHandle;
       this.pvpHandleInputEl.value = resolvedHandle;
       this.callbacks.onHandleChanged(resolvedHandle);
+      this.callbacks.onAccountProfileSynced(this.api.getCachedProfile(), false);
       this.syncAccountUi();
       this.refreshProgressUi();
       this.closeAccountModal();
@@ -933,6 +935,7 @@ export class HudController {
       this.handleInputEl.value = profile.handle;
       this.pvpHandleInputEl.value = profile.handle;
       this.callbacks.onHandleChanged(profile.handle);
+      this.callbacks.onAccountProfileSynced(profile, true);
       this.syncAccountUi();
       this.refreshProgressUi();
       this.closeAccountModal();
@@ -1314,11 +1317,13 @@ export class HudController {
     this.handleInputEl.value = resolved;
     this.pvpHandleInputEl.value = resolved;
     this.accProfileHandleEl.value = resolved;
+    this.callbacks.onAccountProfileSynced(this.api.getCachedProfile(), false);
     this.syncAccountUi();
     this.refreshProgressUi();
   }
 
   refreshProgressUi(): void {
+    this.updateCareerDisplay(this.api.getCachedProfile());
     const prog = this.api.getProgress();
     const mDone = prog.completedMissions.length;
     const aDone = prog.unlockedAchievements.length;

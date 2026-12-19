@@ -591,7 +591,11 @@ export class ApiClient {
     }
   }
 
-  async syncProgressToServer(): Promise<{ progress: PlayerProgressState; offline: boolean }> {
+  async syncProgressToServer(): Promise<{
+    progress: PlayerProgressState;
+    profile: PlayerProfile;
+    offline: boolean;
+  }> {
     this.saveLocalProgress(this.progress);
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 4500);
@@ -608,7 +612,10 @@ export class ApiClient {
         signal: controller.signal,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as { progress?: PlayerProgressState };
+      const data = (await res.json()) as {
+        progress?: PlayerProgressState;
+        profile?: PlayerProfile;
+      };
       if (data.progress) {
         this.saveLocalProgress({
           stats: sanitizeCareerStats(data.progress.stats),
@@ -616,11 +623,32 @@ export class ApiClient {
           unlockedAchievements: data.progress.unlockedAchievements ?? [],
         });
       }
-      return { progress: this.progress, offline: false };
+      if (data.profile) {
+        this.saveCachedProfile(data.profile);
+      }
+      return { progress: this.progress, profile: this.profile, offline: false };
     } catch {
-      return { progress: this.progress, offline: true };
+      return { progress: this.progress, profile: this.profile, offline: true };
     } finally {
       window.clearTimeout(timer);
+    }
+  }
+
+  flushProgressBeacon(): void {
+    this.saveLocalProgress(this.progress);
+    if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return;
+    try {
+      const payload = JSON.stringify({
+        playerId: this.playerId,
+        handle: this.handle,
+        stats: this.progress.stats,
+      });
+      navigator.sendBeacon(
+        '/api/progress',
+        new Blob([payload], { type: 'application/json' })
+      );
+    } catch {
+      // best effort
     }
   }
 

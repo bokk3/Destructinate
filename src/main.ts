@@ -137,12 +137,27 @@ function main(): void {
   let wasLocalKo = false;
   let latestRoster: PvpRosterPlayer[] = [];
 
+  const syncCareerIntoSim = (forceExact = false): void => {
+    if (sim.state.mode !== 'sandbox') return;
+    const savedXp = Math.max(
+      api.getCachedProfile().total_xp,
+      api.getProgress().stats.totalXpEarned
+    );
+    sim.applyPersistedCareer(savedXp, forceExact);
+    prevTrackedXp = sim.state.player.xp;
+    prevTrackedAmmo = sim.state.player.ammo;
+  };
+
+  // Immediately restore locally cached career level before network finishes
+  syncCareerIntoSim(false);
+
   const checkProgressUnlocks = (forceSync = false): void => {
     const prog = api.getProgress();
     const res = evaluateProgressUnlocks(prog);
     if (res.newlyCompletedMissions.length > 0 || res.newlyUnlockedAchievements.length > 0) {
       if (res.bonusXp > 0) {
         sim.grantCombatXp(res.bonusXp, 2);
+        prog.stats.totalXpEarned += res.bonusXp;
         prevTrackedXp = sim.state.player.xp;
       }
       if (res.newlyCompletedMissions.length > 0) {
@@ -152,17 +167,17 @@ function main(): void {
         const a = res.newlyUnlockedAchievements[0];
         hud.showPublicToast(`${a.icon} ACHIEVEMENT: ${a.title.toUpperCase()}!`);
       }
-      hud.refreshProgressUi();
       api.saveLocalProgress(prog);
       progressDirty = false;
       progressSyncAccum = 0;
-      void api.syncProgressToServer();
+      void api.syncProgressToServer().then(() => hud.refreshProgressUi());
+      hud.refreshProgressUi();
     } else if (forceSync) {
       api.saveLocalProgress(prog);
-      hud.refreshProgressUi();
       progressDirty = false;
       progressSyncAccum = 0;
-      void api.syncProgressToServer();
+      void api.syncProgressToServer().then(() => hud.refreshProgressUi());
+      hud.refreshProgressUi();
     }
   };
 
@@ -218,6 +233,12 @@ function main(): void {
     transport.dispose();
     transport = new LocalLoopbackTransport(currentSeed, 'hero-local');
     sim = new Simulation(transport.worldSeed, transport.localActorId, mode);
+    if (mode === 'sandbox') {
+      syncCareerIntoSim(true);
+    } else {
+      prevTrackedXp = 0;
+      prevTrackedAmmo = sim.state.player.ammo;
+    }
     renderer.resetCity(sim);
     hud.resetForNewRun(sim);
     hitStopMs = 0;
@@ -300,6 +321,7 @@ function main(): void {
         sim = new Simulation(transport.worldSeed, transport.localActorId, 'sandbox');
         sim.city.applyDestroyedCellIds(msg.destroyedCellIds);
         sim.spawnLocalAtSlot(msg.assignedSlot, true);
+        syncCareerIntoSim(true);
         wasLocalKo = false;
         syncRemoteRosterToSim(msg.roster);
         renderer.resetCity(sim);
@@ -529,6 +551,7 @@ function main(): void {
         transport = new LocalLoopbackTransport(currentSeed, 'hero-local');
         sim = new Simulation(transport.worldSeed, transport.localActorId, 'sandbox');
         sim.spawnLocalAtSlot(pvp.assignedSlot, true);
+        syncCareerIntoSim(true);
         wasLocalKo = false;
         syncRemoteRosterToSim(msg.roster);
         renderer.resetCity(sim);
@@ -633,6 +656,17 @@ function main(): void {
       onHandleChanged: (newHandle) => {
         pvp.setHandle(newHandle);
       },
+      onAccountProfileSynced: (profile, isLogout) => {
+        if (isLogout) {
+          sim.applyPersistedCareer(0, true);
+          prevTrackedXp = 0;
+          prevTrackedAmmo = sim.state.player.ammo;
+        } else if (sim.state.mode === 'sandbox') {
+          const savedXp = Math.max(profile.total_xp, api.getProgress().stats.totalXpEarned);
+          sim.applyPersistedCareer(savedXp, true);
+          prevTrackedXp = sim.state.player.xp;
+        }
+      },
       isPvpHost: () => pvp.role === 'HOST',
       isPvpInMatch: () => pvp.inMatch,
     },
@@ -667,6 +701,12 @@ function main(): void {
 
   window.addEventListener('resize', syncViewport);
   window.visualViewport?.addEventListener('resize', syncViewport);
+  window.addEventListener('pagehide', () => {
+    if (progressDirty) {
+      progressDirty = false;
+      api.flushProgressBeacon();
+    }
+  });
   if (typeof ResizeObserver !== 'undefined' && appEl) {
     const ro = new ResizeObserver(() => syncViewport());
     ro.observe(appEl);
@@ -834,6 +874,7 @@ function main(): void {
     if (p.level > stats.bestRunLevel) {
       stats.bestRunLevel = p.level;
       frameStatChanged = true;
+      checkProgressUnlocks(true);
     }
     const alt = Math.floor(p.pos[1]);
     if (alt > stats.maxAltitude) {
@@ -853,10 +894,10 @@ function main(): void {
     }
     if (progressDirty) {
       progressSyncAccum += rawDtSec;
-      if (progressSyncAccum >= 6.0) {
+      if (progressSyncAccum >= 5.0) {
         progressSyncAccum = 0;
         progressDirty = false;
-        void api.syncProgressToServer();
+        void api.syncProgressToServer().then(() => hud.refreshProgressUi());
       }
     }
 
