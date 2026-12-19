@@ -47,24 +47,21 @@ function computeHitStopMs(
   destructionEvents: readonly DestructionEvent[],
   actionEvents: readonly HeroActionEvent[]
 ): number {
+  // Crisp comic micro-impacts only on signature moments (never routine brick breaks)
   for (let i = 0; i < actionEvents.length; i++) {
     const ev = actionEvents[i];
-    if (ev.type === 'hypernova') return 62;
-    if (ev.type === 'bounty_collapse') return 60;
-    if (ev.type === 'building_collapse') return 58;
-    if (ev.type === 'explosion') return 52;
-    if (ev.type === 'slam' && ev.power >= 0.9) return 50;
-    if (ev.type === 'jackpot') return 42;
+    if (ev.type === 'hypernova') return 32;
+    if (ev.type === 'bounty_collapse') return 28;
+    if (ev.type === 'building_collapse') return 26;
+    if (ev.type === 'explosion') return 22;
+    if (ev.type === 'slam' && ev.power >= 0.9) return 22;
+    if (ev.type === 'jackpot') return 18;
   }
 
   for (let i = 0; i < destructionEvents.length; i++) {
     if (sim.city.kind[destructionEvents[i].cellId] === CellKind.Car) {
-      return 38;
+      return 16;
     }
-  }
-
-  if (destructionEvents.length >= 16) {
-    return 34;
   }
 
   return 0;
@@ -128,6 +125,7 @@ function main(): void {
   const seenFirstPoseIds = new Set<string>();
 
   let hitStopMs = 0;
+  let hitStopCooldownMs = 0;
   let accumulator = 0;
   let poseSendAccum = 0;
   let progressSyncAccum = 0;
@@ -753,6 +751,10 @@ function main(): void {
       pendingRemoteDestructionEvents.length = 0;
     }
 
+    if (hitStopCooldownMs > 0) {
+      hitStopCooldownMs = Math.max(0, hitStopCooldownMs - frameMs);
+    }
+
     if (hitStopMs > 0) {
       hitStopMs = Math.max(0, hitStopMs - frameMs);
     } else {
@@ -806,9 +808,12 @@ function main(): void {
         accumulator -= FIXED_DT;
       }
 
-      const freezeDuration = computeHitStopMs(sim, frameDestructionEvents, frameActionEvents);
-      if (freezeDuration > 0) {
-        hitStopMs = freezeDuration;
+      if (hitStopCooldownMs <= 0) {
+        const freezeDuration = computeHitStopMs(sim, frameDestructionEvents, frameActionEvents);
+        if (freezeDuration > 0) {
+          hitStopMs = freezeDuration;
+          hitStopCooldownMs = 420;
+        }
       }
     }
 

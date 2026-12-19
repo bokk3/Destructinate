@@ -217,20 +217,20 @@ export class DebrisPool {
           cx + rng.nextRange(-spreadXZ, spreadXZ),
           cy + rng.nextRange(-spreadY, spreadY),
           cz + rng.nextRange(-spreadXZ, spreadXZ),
-          impulseX * rng.nextRange(0.55, 1.25) + rng.nextRange(-10, 10),
-          Math.max(2, impulseY * 0.8 + rng.nextRange(2, 12)),
-          impulseZ * rng.nextRange(0.55, 1.25) + rng.nextRange(-10, 10),
+          impulseX * rng.nextRange(0.7, 1.45) + rng.nextRange(-12, 12),
+          Math.max(3, impulseY * 0.9 + rng.nextRange(3, 14)),
+          impulseZ * rng.nextRange(0.7, 1.45) + rng.nextRange(-12, 12),
           rng.nextRange(0, 6.28),
           rng.nextRange(0, 6.28),
           rng.nextRange(0, 6.28),
-          rng.nextRange(-22, 22),
-          rng.nextRange(-22, 22),
-          rng.nextRange(-22, 22),
+          rng.nextRange(-26, 26),
+          rng.nextRange(-26, 26),
+          rng.nextRange(-26, 26),
           s * rng.nextRange(0.7, 1.3),
           s,
           s * rng.nextRange(0.6, 1.2),
           shardColor,
-          rng.nextRange(1.3, 2.2)
+          rng.nextRange(1.05, 1.75)
         );
       }
       return;
@@ -273,26 +273,26 @@ export class DebrisPool {
         chunkColor = i % 6 === 0 ? 0x475569 : 0xcbd5e1;
       }
 
-      const speedBoost = isMedium ? 0.78 : 1.18;
+      const speedBoost = isMedium ? 0.92 : 1.35;
       this.spawn(
         DebrisVisualKind.SolidChunk,
         cx + rng.nextRange(-spawnRange, spawnRange),
         cy + rng.nextRange(-spawnRange, spawnRange),
         cz + rng.nextRange(-spawnRange, spawnRange),
-        impulseX * rng.nextRange(0.45, 1.1) * speedBoost + rng.nextRange(-9, 9),
-        Math.max(2.5, impulseY * 0.75 + rng.nextRange(3, 13)),
-        impulseZ * rng.nextRange(0.45, 1.1) * speedBoost + rng.nextRange(-9, 9),
+        impulseX * rng.nextRange(0.55, 1.25) * speedBoost + rng.nextRange(-11, 11),
+        Math.max(3.2, impulseY * 0.85 + rng.nextRange(4, 15)),
+        impulseZ * rng.nextRange(0.55, 1.25) * speedBoost + rng.nextRange(-11, 11),
         rng.nextRange(0, 6.28),
         rng.nextRange(0, 6.28),
         rng.nextRange(0, 6.28),
-        rng.nextRange(-18, 18),
-        rng.nextRange(-18, 18),
-        rng.nextRange(-18, 18),
+        rng.nextRange(-22, 22),
+        rng.nextRange(-22, 22),
+        rng.nextRange(-22, 22),
         sx,
         sy,
         sz,
         chunkColor,
-        isMedium ? rng.nextRange(1.8, 2.8) : rng.nextRange(1.2, 2.1)
+        isMedium ? rng.nextRange(1.4, 2.15) : rng.nextRange(0.95, 1.65)
       );
     }
   }
@@ -311,7 +311,8 @@ export class DebrisPool {
       }
       this.age[i] = nextAge;
 
-      this.velY[i] += GRAVITY * dt;
+      // Snappier 1.25x debris gravity so shattered chunks arc & slam crisply instead of floating
+      this.velY[i] += GRAVITY * 1.25 * dt;
 
       let ny = this.posY[i] + this.velY[i] * dt;
       this.posX[i] += this.velX[i] * dt;

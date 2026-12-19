@@ -1,10 +1,20 @@
 import * as THREE from 'three';
 import type { Simulation } from '../sim/Simulation';
 import type { HeroActionEvent } from '../sim/protocol';
-import { TMP_COLOR, TMP_EULER, TMP_MAT4, TMP_QUAT, TMP_VEC3_A, TMP_VEC3_B } from './scratch';
+import {
+  TMP_COLOR,
+  TMP_EULER,
+  TMP_MAT4,
+  TMP_QUAT,
+  TMP_VEC3_A,
+  TMP_VEC3_B,
+  TMP_VEC3_C,
+} from './scratch';
 
 const MAX_CRACK_DECALS = 32;
-const MAX_SPARK_PARTICLES = 220;
+const MAX_SPARK_PARTICLES = 240;
+const UNIT_UP = new THREE.Vector3(0, 1, 0);
+const UNIT_FWD = new THREE.Vector3(0, 0, 1);
 
 function createCrackDecalTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -148,12 +158,13 @@ export class MovementVfx {
     this.crackMesh.count = 0;
     this.group.add(this.crackMesh);
 
-    // Additive Diamond Energy Sparks & Trails
-    const sparkGeom = new THREE.OctahedronGeometry(0.2, 0);
+    // Additive Velocity-Stretched Diamond Energy Sparks & Speed Lines
+    const sparkGeom = new THREE.OctahedronGeometry(0.11, 0);
+    sparkGeom.scale(1.0, 1.0, 4.4);
     const sparkMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -500,9 +511,8 @@ export class MovementVfx {
       this.crackMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 5. Step & sync Spark Particles InstancedMesh
+    // 5. Step & sync Velocity-Aligned Kinetic Spark Needles InstancedMesh
     let activeSparkCount = 0;
-    TMP_QUAT.identity();
 
     for (let i = 0; i < MAX_SPARK_PARTICLES; i++) {
       if (this.sparkActive[i] === 0) continue;
@@ -518,13 +528,25 @@ export class MovementVfx {
       this.sparkPosZ[i] += this.sparkVelZ[i] * dt;
 
       const lifeRatio = 1 - this.sparkAge[i] / this.sparkMaxAge[i];
-      const sc = this.sparkScale[i] * lifeRatio;
+      const sc = this.sparkScale[i] * (0.25 + lifeRatio * 0.75);
 
       TMP_VEC3_A.set(this.sparkPosX[i], this.sparkPosY[i], this.sparkPosZ[i]);
-      TMP_VEC3_B.set(sc, sc, sc);
+      TMP_VEC3_C.set(this.sparkVelX[i], this.sparkVelY[i], this.sparkVelZ[i]);
+      const vLen = TMP_VEC3_C.length();
+      if (vLen > 0.05) {
+        TMP_VEC3_C.multiplyScalar(1 / vLen);
+        if (TMP_VEC3_C.z < -0.999) {
+          TMP_QUAT.setFromAxisAngle(UNIT_UP, Math.PI);
+        } else {
+          TMP_QUAT.setFromUnitVectors(UNIT_FWD, TMP_VEC3_C);
+        }
+      } else {
+        TMP_QUAT.identity();
+      }
+      TMP_VEC3_B.set(sc * 0.85, sc * 0.85, sc * (0.85 + Math.min(2.6, vLen * 0.08)));
       TMP_MAT4.compose(TMP_VEC3_A, TMP_QUAT, TMP_VEC3_B);
       this.sparkMesh.setMatrixAt(activeSparkCount, TMP_MAT4);
-      TMP_COLOR.setHex(this.sparkColor[i]);
+      TMP_COLOR.setHex(this.sparkColor[i]).multiplyScalar(0.35 + lifeRatio * 0.65);
       this.sparkMesh.setColorAt(activeSparkCount, TMP_COLOR);
       activeSparkCount += 1;
     }

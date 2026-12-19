@@ -11,16 +11,18 @@ import {
   TMP_VEC3_C,
 } from './scratch';
 
-const MAX_RINGS = 32;
+const MAX_RINGS = 40;
 const MAX_DOMES = 18;
 const MAX_FLASHES = 28;
-const MAX_STREAKS = 420;
-const MAX_DUST = 240;
+const MAX_STREAKS = 460;
+const MAX_DUST = 160;
+const MAX_FIRE = 120;
 const MAX_GEYSERS = 10;
 
 const UNIT_UP = new THREE.Vector3(0, 1, 0);
 const UNIT_FWD = new THREE.Vector3(0, 0, 1);
-const SMOKE_END_COLOR = new THREE.Color(0x283244);
+const SMOKE_END_COLOR = new THREE.Color(0x6e7899);
+const FIRE_COOL_COLOR = new THREE.Color(0xff3b00);
 
 export class DestructionVfx {
   readonly group = new THREE.Group();
@@ -80,7 +82,7 @@ export class DestructionVfx {
   private readonly streakColor = new Uint32Array(MAX_STREAKS);
   private streakCursor = 0;
 
-  // 5. Volumetric Dust Plumes & Multi-Stage Fireball-to-Smoke Clouds
+  // 5. Stylized Translucent Comic Vapor & Dust Wisps (camera-aware so FOV is never blocked)
   private readonly dustMesh: THREE.InstancedMesh;
   private readonly dustActive = new Uint8Array(MAX_DUST);
   private readonly dustIsFireball = new Uint8Array(MAX_DUST);
@@ -95,6 +97,21 @@ export class DestructionVfx {
   private readonly dustMaxAge = new Float32Array(MAX_DUST);
   private readonly dustColor = new Uint32Array(MAX_DUST);
   private dustCursor = 0;
+
+  // 6. Hot Additive Plasma Fireball Cores (rapid burst & crisp shrink, never murky grey)
+  private readonly fireMesh: THREE.InstancedMesh;
+  private readonly fireActive = new Uint8Array(MAX_FIRE);
+  private readonly fireX = new Float32Array(MAX_FIRE);
+  private readonly fireY = new Float32Array(MAX_FIRE);
+  private readonly fireZ = new Float32Array(MAX_FIRE);
+  private readonly fireVx = new Float32Array(MAX_FIRE);
+  private readonly fireVy = new Float32Array(MAX_FIRE);
+  private readonly fireVz = new Float32Array(MAX_FIRE);
+  private readonly fireBaseScale = new Float32Array(MAX_FIRE);
+  private readonly fireAge = new Float32Array(MAX_FIRE);
+  private readonly fireMaxAge = new Float32Array(MAX_FIRE);
+  private readonly fireColor = new Uint32Array(MAX_FIRE);
+  private fireCursor = 0;
 
   // Fire-Hydrant Water Geyser Emitters
   private readonly geyserTimeLeft = new Float32Array(MAX_GEYSERS);
@@ -113,13 +130,13 @@ export class DestructionVfx {
   private readonly disposableMats: THREE.Material[] = [];
 
   constructor() {
-    const ringGeom = new THREE.RingGeometry(0.74, 1.0, 32);
+    const ringGeom = new THREE.RingGeometry(0.82, 1.0, 36);
     ringGeom.rotateX(-Math.PI / 2);
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.94,
+      opacity: 0.92,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -127,12 +144,13 @@ export class DestructionVfx {
     this.ringMesh.frustumCulled = false;
     this.ringMesh.count = 0;
 
-    const domeGeom = new THREE.IcosahedronGeometry(1, 2);
+    // Sleek translucent additive shock-shell (replaces raw debug wireframe dome)
+    const domeGeom = new THREE.SphereGeometry(1, 18, 12);
     const domeMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.48,
-      wireframe: true,
+      opacity: 0.22,
+      side: THREE.BackSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -144,7 +162,7 @@ export class DestructionVfx {
     const flashMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.72,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -152,24 +170,47 @@ export class DestructionVfx {
     this.flashMesh.frustumCulled = false;
     this.flashMesh.count = 0;
 
-    const streakGeom = new THREE.BoxGeometry(0.14, 0.14, 0.92);
+    // Tapered double-pointed diamond kinetic needle (glowing additive sparks, glass glints, slash lines)
+    const streakGeom = new THREE.OctahedronGeometry(0.11, 0);
+    streakGeom.scale(1.0, 1.0, 5.4);
     const streakMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
+      transparent: true,
+      opacity: 0.94,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
     this.streakMesh = new THREE.InstancedMesh(streakGeom, streakMat, MAX_STREAKS);
     this.streakMesh.frustumCulled = false;
     this.streakMesh.count = 0;
 
-    const dustGeom = new THREE.IcosahedronGeometry(0.68, 1);
+    // Translucent faceted comic-style vapor/dust wisps (NEVER opaque screen-blocking grey balls)
+    const dustGeom = new THREE.DodecahedronGeometry(0.42, 0);
     const dustMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.85,
-      metalness: 0.02,
+      roughness: 0.92,
+      metalness: 0.0,
       flatShading: true,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
     });
     this.dustMesh = new THREE.InstancedMesh(dustGeom, dustMat, MAX_DUST);
     this.dustMesh.frustumCulled = false;
     this.dustMesh.count = 0;
+
+    // Stylized additive plasma fireball core puffs
+    const fireGeom = new THREE.IcosahedronGeometry(0.46, 0);
+    const fireMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.fireMesh = new THREE.InstancedMesh(fireGeom, fireMat, MAX_FIRE);
+    this.fireMesh.frustumCulled = false;
+    this.fireMesh.count = 0;
 
     const beaconGeom = new THREE.CylinderGeometry(1.7, 2.4, 92, 12, 1, true);
     beaconGeom.translate(0, 46, 0);
@@ -204,6 +245,7 @@ export class DestructionVfx {
     this.flashMesh.setColorAt(0, TMP_COLOR);
     this.streakMesh.setColorAt(0, TMP_COLOR);
     this.dustMesh.setColorAt(0, TMP_COLOR);
+    this.fireMesh.setColorAt(0, TMP_COLOR);
     this.bountyBeaconMesh.setColorAt(0, TMP_COLOR);
 
     this.group.add(
@@ -212,6 +254,7 @@ export class DestructionVfx {
       this.flashMesh,
       this.streakMesh,
       this.dustMesh,
+      this.fireMesh,
       this.bountyBeaconMesh,
       this.waveMesh
     );
@@ -222,6 +265,7 @@ export class DestructionVfx {
       flashGeom,
       streakGeom,
       dustGeom,
+      fireGeom,
       beaconGeom,
       waveGeom
     );
@@ -231,6 +275,7 @@ export class DestructionVfx {
       flashMat,
       streakMat,
       dustMat,
+      fireMat,
       beaconMat,
       waveMat
     );
@@ -378,6 +423,33 @@ export class DestructionVfx {
     this.dustColor[slot] = colorHex;
   }
 
+  private spawnFire(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    baseScale: number,
+    maxAge: number,
+    colorHex: number
+  ): void {
+    const slot = this.fireCursor;
+    this.fireCursor = (this.fireCursor + 1) % MAX_FIRE;
+
+    this.fireActive[slot] = 1;
+    this.fireX[slot] = x;
+    this.fireY[slot] = y;
+    this.fireZ[slot] = z;
+    this.fireVx[slot] = vx;
+    this.fireVy[slot] = vy;
+    this.fireVz[slot] = vz;
+    this.fireBaseScale[slot] = baseScale;
+    this.fireAge[slot] = 0;
+    this.fireMaxAge[slot] = maxAge;
+    this.fireColor[slot] = colorHex;
+  }
+
   private spawnHydrantGeyser(x: number, y: number, z: number): void {
     const slot = this.geyserCursor;
     this.geyserCursor = (this.geyserCursor + 1) % MAX_GEYSERS;
@@ -392,7 +464,8 @@ export class DestructionVfx {
     destructionEvents: readonly DestructionEvent[],
     actionEvents: readonly HeroActionEvent[],
     dt: number,
-    particleScale: number
+    particleScale: number,
+    cameraPos: THREE.Vector3
   ): void {
     const p = sim.state.player;
 
@@ -410,76 +483,92 @@ export class DestructionVfx {
           fx,
           0.15,
           fz,
-          0.7,
-          isFinisher ? 6.4 : 4.6,
-          0.28,
-          isFinisher ? 0xff4500 : 0x38f9ff
+          0.6,
+          isFinisher ? 6.2 : 4.2,
+          0.22,
+          isFinisher ? 0xff5e3a : 0x38f9ff
         );
         this.spawnFlash(
           ev.pos[0],
           ev.pos[1],
           ev.pos[2],
-          isFinisher ? 3.5 : 2.3,
-          0.1,
-          isFinisher ? 0xfff3b0 : 0xfef08a
+          isFinisher ? 2.1 : 1.4,
+          0.075,
+          isFinisher ? 0xfff3b0 : 0xa5f3fc
         );
         if (isFinisher) {
-          this.spawnDome(ev.pos[0], ev.pos[1], ev.pos[2], 0.8, 5.8, 0.3, 0xff6b35);
+          this.spawnDome(ev.pos[0], ev.pos[1], ev.pos[2], 0.7, 5.2, 0.24, 0xff6b35);
+          this.spawnFire(ev.pos[0], ev.pos[1], ev.pos[2], fx * 8, 2.5, fz * 8, 1.05, 0.24, 0xffb703);
         }
-        const streakCount = Math.max(4, Math.round((isFinisher ? 14 : 8) * particleScale));
+        const streakCount = Math.max(5, Math.round((isFinisher ? 16 : 10) * particleScale));
         for (let s = 0; s < streakCount; s++) {
           const ang = (s / streakCount) * Math.PI * 2;
           this.spawnStreak(
             ev.pos[0],
             ev.pos[1],
             ev.pos[2],
-            fx * 12 + Math.cos(ang) * 11,
-            3 + (s % 4) * 2.5,
-            fz * 12 + Math.sin(ang) * 11,
-            20,
-            isFinisher ? 1.25 : 0.95,
-            0.28,
-            s % 2 === 0 ? 0xfacc15 : 0x38f9ff
+            fx * 16 + Math.cos(ang) * 14,
+            3 + (s % 4) * 2.8,
+            fz * 16 + Math.sin(ang) * 14,
+            18,
+            isFinisher ? 1.15 : 0.85,
+            0.22,
+            s % 3 === 0 ? 0xffffff : s % 2 === 0 ? 0xfacc15 : 0x38f9ff
           );
         }
       } else if (ev.type === 'slam' && ev.power >= 0.9) {
-        this.spawnDome(ev.pos[0], ev.pos[1] + 0.3, ev.pos[2], 1.1, 9.6, 0.38, 0xff5e3a);
-        this.spawnRing(ev.pos[0], ev.pos[1] + 0.15, ev.pos[2], 0, 1, 0, 1.2, 10.2, 0.44, 0xff4500);
-        this.spawnRing(ev.pos[0], ev.pos[1] + 0.25, ev.pos[2], 0, 1, 0, 0.8, 6.4, 0.32, 0xfacc15);
-        this.spawnFlash(ev.pos[0], ev.pos[1] + 0.8, ev.pos[2], 4.8, 0.12, 0xfff3b0);
+        this.spawnDome(ev.pos[0], ev.pos[1] + 0.3, ev.pos[2], 1.0, 9.2, 0.32, 0xff5e3a);
+        this.spawnRing(ev.pos[0], ev.pos[1] + 0.15, ev.pos[2], 0, 1, 0, 1.0, 10.6, 0.36, 0xff4500);
+        this.spawnRing(ev.pos[0], ev.pos[1] + 0.3, ev.pos[2], 0.18, 1, -0.14, 0.7, 6.8, 0.26, 0xfacc15);
+        this.spawnFlash(ev.pos[0], ev.pos[1] + 0.6, ev.pos[2], 2.8, 0.085, 0xfff7cc);
 
-        const streakCount = Math.max(6, Math.round(18 * particleScale));
+        const streakCount = Math.max(8, Math.round(22 * particleScale));
         for (let s = 0; s < streakCount; s++) {
           const ang = (s / streakCount) * Math.PI * 2;
           this.spawnStreak(
             ev.pos[0],
-            ev.pos[1] + 0.4,
+            ev.pos[1] + 0.35,
             ev.pos[2],
-            Math.cos(ang) * 22,
-            6 + (s % 4) * 3,
-            Math.sin(ang) * 22,
+            Math.cos(ang) * 26,
+            7 + (s % 4) * 3.5,
+            Math.sin(ang) * 26,
             24,
-            1.3,
-            0.4,
-            s % 2 === 0 ? 0xff6b35 : 0xfef08a
+            1.2,
+            0.32,
+            s % 3 === 0 ? 0xffffff : s % 2 === 0 ? 0xff6b35 : 0xfef08a
           );
         }
 
-        const dustCount = Math.max(6, Math.round(16 * particleScale));
+        const fireCount = Math.max(4, Math.round(8 * particleScale));
+        for (let f = 0; f < fireCount; f++) {
+          const ang = (f / fireCount) * Math.PI * 2;
+          this.spawnFire(
+            ev.pos[0] + Math.cos(ang) * 1.4,
+            ev.pos[1] + 0.45,
+            ev.pos[2] + Math.sin(ang) * 1.4,
+            Math.cos(ang) * 12,
+            3.2 + (f % 3) * 1.6,
+            Math.sin(ang) * 12,
+            0.95,
+            0.28,
+            f % 2 === 0 ? 0xffd166 : 0xff6b35
+          );
+        }
+
+        const dustCount = Math.max(4, Math.round(10 * particleScale));
         for (let d = 0; d < dustCount; d++) {
-          const ang = (d / dustCount) * Math.PI * 2;
-          const isFire = d % 3 === 0 ? 1 : 0;
+          const ang = (d / dustCount) * Math.PI * 2 + 0.2;
           this.spawnDust(
-            ev.pos[0] + Math.cos(ang) * 1.5,
-            ev.pos[1] + 0.5,
-            ev.pos[2] + Math.sin(ang) * 1.5,
-            Math.cos(ang) * 11,
-            2.4 + (d % 3) * 1.2,
-            Math.sin(ang) * 11,
-            1.55,
-            0.82,
-            isFire ? 0xff7b00 : 0xcbd5e1,
-            isFire
+            ev.pos[0] + Math.cos(ang) * 2.2,
+            ev.pos[1] + 0.35,
+            ev.pos[2] + Math.sin(ang) * 2.2,
+            Math.cos(ang) * 14,
+            1.4 + (d % 3) * 0.9,
+            Math.sin(ang) * 14,
+            0.85,
+            0.48,
+            0xcbd5e1,
+            0
           );
         }
       } else if (ev.type === 'jump' && ev.power >= 2) {
@@ -561,8 +650,8 @@ export class DestructionVfx {
           2.0,
           ev.pos[2],
           2.0,
-          isBounty ? 18.0 : 14.0,
-          0.58,
+          isBounty ? 17.5 : 13.5,
+          0.46,
           isBounty ? 0xffd700 : 0xffb703
         );
         this.spawnRing(
@@ -572,128 +661,155 @@ export class DestructionVfx {
           0,
           1,
           0,
-          2.5,
-          isBounty ? 20.0 : 16.5,
-          0.7,
+          2.2,
+          isBounty ? 19.5 : 16.0,
+          0.54,
           isBounty ? 0xffd700 : 0xffb703
         );
-        const plumeCount = Math.max(10, Math.round(24 * particleScale));
+        this.spawnRing(
+          ev.pos[0],
+          1.4,
+          ev.pos[2],
+          0.22,
+          1,
+          0.18,
+          1.5,
+          isBounty ? 14.0 : 11.0,
+          0.42,
+          0x38f9ff
+        );
+        const plumeCount = Math.max(6, Math.round(14 * particleScale));
         for (let d = 0; d < plumeCount; d++) {
           const ang = (d / plumeCount) * Math.PI * 2;
           this.spawnDust(
-            ev.pos[0] + Math.cos(ang) * (3.5 + (d % 3) * 1.4),
-            1.2 + (d % 5) * 2.4,
-            ev.pos[2] + Math.sin(ang) * (3.5 + (d % 3) * 1.4),
-            Math.cos(ang) * 8.5,
-            3.5 + (d % 4) * 1.8,
-            Math.sin(ang) * 8.5,
-            2.6,
-            1.35,
-            d % 3 === 0 ? 0xcbd5e1 : 0x94a3b8,
+            ev.pos[0] + Math.cos(ang) * (3.8 + (d % 3) * 1.4),
+            1.2 + (d % 4) * 2.2,
+            ev.pos[2] + Math.sin(ang) * (3.8 + (d % 3) * 1.4),
+            Math.cos(ang) * 11.0,
+            3.2 + (d % 3) * 1.6,
+            Math.sin(ang) * 11.0,
+            1.25,
+            0.72,
+            d % 2 === 0 ? 0xdbeafe : 0xa5b4fc,
             0
           );
         }
-        if (isBounty) {
-          const sparkCount = Math.max(10, Math.round(24 * particleScale));
-          for (let s = 0; s < sparkCount; s++) {
-            const ang = (s / sparkCount) * Math.PI * 2;
-            this.spawnStreak(
-              ev.pos[0],
-              4.0,
-              ev.pos[2],
-              Math.cos(ang) * 20,
-              12 + (s % 5) * 3,
-              Math.sin(ang) * 20,
-              18,
-              1.5,
-              0.65,
-              s % 2 === 0 ? 0xffd700 : 0x38f9ff
-            );
-          }
+        const sparkCount = Math.max(10, Math.round((isBounty ? 26 : 16) * particleScale));
+        for (let s = 0; s < sparkCount; s++) {
+          const ang = (s / sparkCount) * Math.PI * 2;
+          this.spawnStreak(
+            ev.pos[0],
+            3.2,
+            ev.pos[2],
+            Math.cos(ang) * 22,
+            10 + (s % 5) * 3.2,
+            Math.sin(ang) * 22,
+            18,
+            1.35,
+            0.52,
+            isBounty ? (s % 2 === 0 ? 0xffd700 : 0x38f9ff) : (s % 2 === 0 ? 0xfef08a : 0xff9f1c)
+          );
         }
       } else if (ev.type === 'explosion') {
-        // Multi-stage Generator / Chain Explosion: 3D blast dome + fireballs cooling to dark smoke + hot embers
-        this.spawnDome(ev.pos[0], ev.pos[1] + 0.4, ev.pos[2], 1.1, 11.2, 0.42, 0xff5500);
-        this.spawnRing(ev.pos[0], ev.pos[1], ev.pos[2], 0, 1, 0, 1.0, 11.5, 0.46, 0xff3b00);
-        this.spawnRing(ev.pos[0], ev.pos[1] + 0.6, ev.pos[2], 0, 1, 0, 0.7, 7.6, 0.34, 0xfacc15);
-        this.spawnFlash(ev.pos[0], ev.pos[1] + 0.5, ev.pos[2], 5.6, 0.15, 0xfff7cc);
+        // Stylized Superhero Explosion: translucent shock-shell + twin tilted rings + glowing plasma core + crisp embers + airy perimeter vapor
+        this.spawnDome(ev.pos[0], ev.pos[1] + 0.4, ev.pos[2], 0.9, 10.8, 0.34, 0xff5500);
+        this.spawnRing(ev.pos[0], ev.pos[1] + 0.1, ev.pos[2], 0, 1, 0, 0.9, 11.4, 0.36, 0xff3b00);
+        this.spawnRing(ev.pos[0], ev.pos[1] + 0.65, ev.pos[2], 0.34, 0.9, -0.25, 0.6, 8.2, 0.28, 0xfacc15);
+        this.spawnFlash(ev.pos[0], ev.pos[1] + 0.5, ev.pos[2], 3.1, 0.09, 0xfff7cc);
 
-        const fireballCount = Math.max(6, Math.round(15 * particleScale));
-        for (let d = 0; d < fireballCount; d++) {
-          const ang = (d / fireballCount) * Math.PI * 2;
-          const speed = 5 + (d % 3) * 3.8;
-          this.spawnDust(
-            ev.pos[0] + Math.cos(ang) * 1.1,
-            ev.pos[1] + 0.6 + (d % 3) * 0.5,
-            ev.pos[2] + Math.sin(ang) * 1.1,
+        const fireCount = Math.max(6, Math.round(12 * particleScale));
+        for (let f = 0; f < fireCount; f++) {
+          const ang = (f / fireCount) * Math.PI * 2;
+          const speed = 7 + (f % 3) * 4.5;
+          this.spawnFire(
+            ev.pos[0] + Math.cos(ang) * 0.9,
+            ev.pos[1] + 0.5 + (f % 3) * 0.4,
+            ev.pos[2] + Math.sin(ang) * 0.9,
             Math.cos(ang) * speed,
-            5.5 + (d % 4) * 2.4,
+            5.0 + (f % 4) * 2.4,
             Math.sin(ang) * speed,
-            2.15,
             1.15,
-            d % 2 === 0 ? 0xff8c00 : 0xff4500,
+            0.36,
+            f % 3 === 0 ? 0xfff3b0 : f % 2 === 0 ? 0xff9f1c : 0xff4500
+          );
+        }
+
+        const vaporCount = Math.max(4, Math.round(8 * particleScale));
+        for (let d = 0; d < vaporCount; d++) {
+          const ang = (d / vaporCount) * Math.PI * 2 + 0.3;
+          this.spawnDust(
+            ev.pos[0] + Math.cos(ang) * 1.8,
+            ev.pos[1] + 0.6 + (d % 2) * 0.6,
+            ev.pos[2] + Math.sin(ang) * 1.8,
+            Math.cos(ang) * 10.5,
+            3.8 + (d % 3) * 1.5,
+            Math.sin(ang) * 10.5,
+            0.92,
+            0.55,
+            0xffa94d,
             1
           );
         }
 
-        const emberCount = Math.max(8, Math.round(22 * particleScale));
+        const emberCount = Math.max(10, Math.round(28 * particleScale));
         for (let s = 0; s < emberCount; s++) {
           const ang = (s / emberCount) * Math.PI * 2 + s * 0.2;
           this.spawnStreak(
             ev.pos[0],
             ev.pos[1] + 0.6,
             ev.pos[2],
-            Math.cos(ang) * (14 + (s % 4) * 4),
-            8 + (s % 5) * 3.2,
-            Math.sin(ang) * (14 + (s % 4) * 4),
+            Math.cos(ang) * (18 + (s % 4) * 5),
+            9 + (s % 5) * 3.6,
+            Math.sin(ang) * (18 + (s % 4) * 5),
             24,
-            1.25,
-            0.55,
+            1.2,
+            0.42,
             s % 3 === 0 ? 0xffffff : s % 2 === 0 ? 0xfacc15 : 0xff5500
           );
         }
       } else if (ev.type === 'hypernova') {
-        this.spawnDome(ev.pos[0], ev.pos[1] + 0.8, ev.pos[2], 1.5, 19.5, 0.55, 0x38f9ff);
-        this.spawnDome(ev.pos[0], ev.pos[1] + 0.8, ev.pos[2], 1.0, 14.0, 0.42, 0xfacc15);
-        this.spawnRing(ev.pos[0], ev.pos[1] + 0.4, ev.pos[2], 0, 1, 0, 1.5, 18.5, 0.56, 0xfacc15);
-        this.spawnRing(ev.pos[0], ev.pos[1] + 1.0, ev.pos[2], 0.25, 1, -0.2, 1.0, 14.5, 0.45, 0x38f9ff);
-        this.spawnFlash(ev.pos[0], ev.pos[1] + 0.9, ev.pos[2], 7.2, 0.2, 0xffffff);
+        this.spawnDome(ev.pos[0], ev.pos[1] + 0.8, ev.pos[2], 1.2, 18.5, 0.44, 0x38f9ff);
+        this.spawnDome(ev.pos[0], ev.pos[1] + 0.8, ev.pos[2], 0.9, 13.0, 0.34, 0xfacc15);
+        this.spawnRing(ev.pos[0], ev.pos[1] + 0.4, ev.pos[2], 0, 1, 0, 1.4, 18.5, 0.46, 0xfacc15);
+        this.spawnRing(ev.pos[0], ev.pos[1] + 1.0, ev.pos[2], 0.35, 0.9, -0.25, 1.0, 14.5, 0.38, 0x38f9ff);
+        this.spawnRing(ev.pos[0], ev.pos[1] + 1.0, ev.pos[2], -0.3, 0.9, 0.32, 0.9, 12.5, 0.34, 0xff5e3a);
+        this.spawnFlash(ev.pos[0], ev.pos[1] + 0.9, ev.pos[2], 3.4, 0.11, 0xffffff);
 
-        const burstCount = Math.max(12, Math.round(30 * particleScale));
+        const burstCount = Math.max(14, Math.round(34 * particleScale));
         for (let s = 0; s < burstCount; s++) {
           const ang = (s / burstCount) * Math.PI * 2;
           this.spawnStreak(
             ev.pos[0],
             ev.pos[1] + 0.9,
             ev.pos[2],
-            Math.cos(ang) * 28,
-            5 + (s % 5) * 3.2,
-            Math.sin(ang) * 28,
+            Math.cos(ang) * 32,
+            6 + (s % 5) * 3.5,
+            Math.sin(ang) * 32,
             15,
-            1.5,
-            0.5,
+            1.4,
+            0.42,
             s % 3 === 0 ? 0xffffff : s % 2 === 0 ? 0xfacc15 : 0x38f9ff
           );
         }
       } else if (ev.type === 'jackpot') {
-        this.spawnDome(ev.pos[0], ev.pos[1] + 0.5, ev.pos[2], 0.9, 8.5, 0.42, 0xffd700);
-        this.spawnRing(ev.pos[0], ev.pos[1] + 0.4, ev.pos[2], 0, 1, 0, 1.2, 11.0, 0.5, 0xffd700);
-        this.spawnFlash(ev.pos[0], ev.pos[1] + 0.8, ev.pos[2], 4.2, 0.14, 0xfff7cc);
+        this.spawnDome(ev.pos[0], ev.pos[1] + 0.5, ev.pos[2], 0.9, 8.2, 0.34, 0xffd700);
+        this.spawnRing(ev.pos[0], ev.pos[1] + 0.4, ev.pos[2], 0, 1, 0, 1.0, 10.5, 0.4, 0xffd700);
+        this.spawnFlash(ev.pos[0], ev.pos[1] + 0.8, ev.pos[2], 2.5, 0.09, 0xfff7cc);
 
-        const coinSparks = Math.max(10, Math.round(22 * particleScale));
+        const coinSparks = Math.max(10, Math.round(24 * particleScale));
         for (let s = 0; s < coinSparks; s++) {
           const ang = (s / coinSparks) * Math.PI * 2;
           this.spawnStreak(
             ev.pos[0],
             ev.pos[1] + 0.8,
             ev.pos[2],
-            Math.cos(ang) * 16,
-            10 + (s % 4) * 3.5,
-            Math.sin(ang) * 16,
+            Math.cos(ang) * 19,
+            11 + (s % 4) * 3.5,
+            Math.sin(ang) * 19,
             24,
-            1.35,
-            0.6,
-            s % 2 === 0 ? 0xffd700 : 0xfef08a
+            1.25,
+            0.48,
+            s % 2 === 0 ? 0xffd700 : 0xffffff
           );
         }
       }
@@ -722,64 +838,68 @@ export class DestructionVfx {
         this.spawnFlash(cx, cy, cz, 1.8, 0.09, 0x38bdf8);
         this.spawnRing(cx, cy, cz, 0, 1, 0, 0.4, 3.2, 0.28, 0x38bdf8);
       } else if (kind === CellKind.Car) {
-        this.spawnFlash(cx, cy + 0.35, cz, 3.2, 0.12, 0xfef08a);
-        this.spawnDust(cx, cy + 0.5, cz, 0, 4.2, 0, 1.75, 0.85, 0xff7b00, 1);
-        for (let s = 0; s < 8; s++) {
-          const ang = (s / 8) * Math.PI * 2 + (cid % 3);
+        this.spawnFlash(cx, cy + 0.35, cz, 2.2, 0.085, 0xfef08a);
+        this.spawnFire(cx, cy + 0.45, cz, ev.impulse[0] * 0.25, 4.5, ev.impulse[2] * 0.25, 1.05, 0.32, 0xff8c00);
+        this.spawnRing(cx, cy + 0.2, cz, 0, 1, 0, 0.5, 4.2, 0.26, 0xff6b35);
+        for (let s = 0; s < 10; s++) {
+          const ang = (s / 10) * Math.PI * 2 + (cid % 3);
           this.spawnStreak(
             cx,
             cy + 0.4,
             cz,
-            Math.cos(ang) * 15 + ev.impulse[0] * 0.45,
-            6 + (s % 4) * 2.5,
-            Math.sin(ang) * 15 + ev.impulse[2] * 0.45,
+            Math.cos(ang) * 17 + ev.impulse[0] * 0.45,
+            6.5 + (s % 4) * 2.5,
+            Math.sin(ang) * 17 + ev.impulse[2] * 0.45,
             24,
-            1.2,
-            0.4,
-            s % 2 === 0 ? 0xfacc15 : 0xff6b35
+            1.15,
+            0.34,
+            s % 3 === 0 ? 0xffffff : s % 2 === 0 ? 0xfacc15 : 0xff6b35
           );
         }
       } else if (kind === CellKind.Glass || kind === CellKind.Billboard) {
         const glintColor = kind === CellKind.Billboard ? sim.city.colorHex[cid] : 0x67e8f9;
         for (let s = 0; s < 4; s++) {
           this.spawnStreak(
-            cx + (Math.random() - 0.5) * 1.4,
-            cy + (Math.random() - 0.5) * 1.4,
-            cz + (Math.random() - 0.5) * 1.4,
-            ev.impulse[0] * 0.85 + (Math.random() - 0.5) * 14,
-            4 + Math.random() * 10,
-            ev.impulse[2] * 0.85 + (Math.random() - 0.5) * 14,
+            cx + (Math.random() - 0.5) * 1.1,
+            cy + (Math.random() - 0.5) * 1.1,
+            cz + (Math.random() - 0.5) * 1.1,
+            ev.impulse[0] * 0.9 + (Math.random() - 0.5) * 16,
+            4.5 + Math.random() * 10,
+            ev.impulse[2] * 0.9 + (Math.random() - 0.5) * 16,
             22,
             0.95,
-            0.36,
+            0.3,
             s % 2 === 0 ? 0xffffff : glintColor
           );
         }
       } else {
-        this.spawnDust(
-          cx,
-          cy,
-          cz,
-          ev.impulse[0] * 0.28 + (Math.random() - 0.5) * 4.5,
-          1.8 + Math.random() * 3.8,
-          ev.impulse[2] * 0.28 + (Math.random() - 0.5) * 4.5,
-          1.35,
-          0.78,
-          0xe2e8f0,
-          0
-        );
-        for (let s = 0; s < 2; s++) {
+        // Light, airy comic dust wisp only on every 2nd brick break — keeps the skyline crisp & readable
+        if ((cid & 1) === 0) {
+          this.spawnDust(
+            cx,
+            cy,
+            cz,
+            ev.impulse[0] * 0.32 + (Math.random() - 0.5) * 5.0,
+            1.6 + Math.random() * 2.8,
+            ev.impulse[2] * 0.32 + (Math.random() - 0.5) * 5.0,
+            0.55,
+            0.38,
+            0xdbeafe,
+            0
+          );
+        }
+        for (let s = 0; s < 3; s++) {
           this.spawnStreak(
             cx,
             cy,
             cz,
-            ev.impulse[0] * 0.75 + (Math.random() - 0.5) * 12,
-            4 + Math.random() * 9,
-            ev.impulse[2] * 0.75 + (Math.random() - 0.5) * 12,
+            ev.impulse[0] * 0.85 + (Math.random() - 0.5) * 14,
+            4.5 + Math.random() * 9.5,
+            ev.impulse[2] * 0.85 + (Math.random() - 0.5) * 14,
             24,
-            1.0,
-            0.32,
-            s === 0 ? 0xfef08a : 0xff9f1c
+            0.92,
+            0.26,
+            s === 0 ? 0xffffff : s === 1 ? 0xfef08a : 0xff9f1c
           );
         }
       }
@@ -821,9 +941,10 @@ export class DestructionVfx {
 
     this.syncRings(dt);
     this.syncDomes(dt);
-    this.syncFlashes(dt);
+    this.syncFlashes(dt, cameraPos);
     this.syncStreaks(dt);
-    this.syncDust(dt);
+    this.syncDust(dt, cameraPos);
+    this.syncFire(dt, cameraPos);
     this.syncBountiesAndWaves(sim, dt);
   }
 
@@ -888,9 +1009,11 @@ export class DestructionVfx {
       }
 
       const t = this.ringAge[i] / this.ringMaxAge[i];
-      const easeOut = 1 - (1 - t) * (1 - t);
+      const inv = 1 - t;
+      // Ultra-snappy easeOutQuart so shockwaves snap outward with superhero impact
+      const easeOut = 1 - inv * inv * inv * inv;
       const radius = this.ringStartR[i] + (this.ringEndR[i] - this.ringStartR[i]) * easeOut;
-      const thickness = Math.max(0.05, 1 - t);
+      const thickness = Math.max(0.04, inv * inv);
 
       TMP_VEC3_A.set(this.ringX[i], this.ringY[i], this.ringZ[i]);
       const qOff = i * 4;
@@ -903,7 +1026,7 @@ export class DestructionVfx {
       TMP_VEC3_B.set(radius, thickness, radius);
       TMP_MAT4.compose(TMP_VEC3_A, TMP_QUAT, TMP_VEC3_B);
       this.ringMesh.setMatrixAt(count, TMP_MAT4);
-      TMP_COLOR.setHex(this.ringColor[i]).multiplyScalar(1 - t * 0.72);
+      TMP_COLOR.setHex(this.ringColor[i]).multiplyScalar(inv * inv);
       this.ringMesh.setColorAt(count, TMP_COLOR);
       count += 1;
     }
@@ -926,15 +1049,16 @@ export class DestructionVfx {
       }
 
       const t = this.domeAge[i] / this.domeMaxAge[i];
-      const easeOut = 1 - (1 - t) * (1 - t);
+      const inv = 1 - t;
+      const easeOut = 1 - inv * inv * inv;
       const radius = this.domeStartR[i] + (this.domeEndR[i] - this.domeStartR[i]) * easeOut;
 
       TMP_VEC3_A.set(this.domeX[i], this.domeY[i], this.domeZ[i]);
-      TMP_QUAT.setFromAxisAngle(UNIT_UP, t * 2.4 + i);
-      TMP_VEC3_B.set(radius, radius * 0.86, radius);
+      TMP_QUAT.setFromAxisAngle(UNIT_UP, t * 2.8 + i);
+      TMP_VEC3_B.set(radius, radius * 0.88, radius);
       TMP_MAT4.compose(TMP_VEC3_A, TMP_QUAT, TMP_VEC3_B);
       this.domeMesh.setMatrixAt(count, TMP_MAT4);
-      TMP_COLOR.setHex(this.domeColor[i]).multiplyScalar(Math.max(0.05, 1 - t));
+      TMP_COLOR.setHex(this.domeColor[i]).multiplyScalar(Math.max(0.02, inv * inv));
       this.domeMesh.setColorAt(count, TMP_COLOR);
       count += 1;
     }
@@ -946,7 +1070,7 @@ export class DestructionVfx {
     }
   }
 
-  private syncFlashes(dt: number): void {
+  private syncFlashes(dt: number, cameraPos: THREE.Vector3): void {
     let count = 0;
     TMP_QUAT.identity();
     for (let i = 0; i < MAX_FLASHES; i++) {
@@ -957,14 +1081,22 @@ export class DestructionVfx {
         continue;
       }
 
-      const t = this.flashAge[i] / this.flashMaxAge[i];
-      const s = this.flashRadius[i] * (0.4 + Math.sin(t * Math.PI) * 0.9);
+      const fx = this.flashX[i];
+      const fy = this.flashY[i];
+      const fz = this.flashZ[i];
+      const camDist = Math.hypot(fx - cameraPos.x, fy - cameraPos.y, fz - cameraPos.z);
+      const camFade = Math.min(1, Math.max(0, (camDist - 2.2) / 3.0));
+      if (camFade <= 0.02) continue;
 
-      TMP_VEC3_A.set(this.flashX[i], this.flashY[i], this.flashZ[i]);
+      const t = this.flashAge[i] / this.flashMaxAge[i];
+      const inv = 1 - t;
+      const s = this.flashRadius[i] * (0.45 + Math.sin(t * Math.PI) * 0.7) * camFade;
+
+      TMP_VEC3_A.set(fx, fy, fz);
       TMP_VEC3_B.set(s, s, s);
       TMP_MAT4.compose(TMP_VEC3_A, TMP_QUAT, TMP_VEC3_B);
       this.flashMesh.setMatrixAt(count, TMP_MAT4);
-      TMP_COLOR.setHex(this.flashColor[i]).multiplyScalar(1 - t);
+      TMP_COLOR.setHex(this.flashColor[i]).multiplyScalar(inv * inv * camFade);
       this.flashMesh.setColorAt(count, TMP_COLOR);
       count += 1;
     }
@@ -1014,10 +1146,10 @@ export class DestructionVfx {
       } else {
         TMP_QUAT.identity();
       }
-      TMP_VEC3_B.set(sc, sc, sc * (1 + Math.min(1.8, vLen * 0.055)));
+      TMP_VEC3_B.set(sc * 0.85, sc * 0.85, sc * (0.9 + Math.min(2.6, vLen * 0.075)));
       TMP_MAT4.compose(TMP_VEC3_A, TMP_QUAT, TMP_VEC3_B);
       this.streakMesh.setMatrixAt(count, TMP_MAT4);
-      TMP_COLOR.setHex(this.streakColor[i]);
+      TMP_COLOR.setHex(this.streakColor[i]).multiplyScalar(0.35 + lifeRatio * 0.65);
       this.streakMesh.setColorAt(count, TMP_COLOR);
       count += 1;
     }
@@ -1029,8 +1161,9 @@ export class DestructionVfx {
     }
   }
 
-  private syncDust(dt: number): void {
+  private syncDust(dt: number, cameraPos: THREE.Vector3): void {
     let count = 0;
+    const damp = Math.exp(-dt * 4.5);
     for (let i = 0; i < MAX_DUST; i++) {
       if (this.dustActive[i] === 0) continue;
       this.dustAge[i] += dt;
@@ -1039,27 +1172,37 @@ export class DestructionVfx {
         continue;
       }
 
-      this.dustVx[i] *= 0.94;
-      this.dustVz[i] *= 0.94;
+      this.dustVx[i] *= damp;
+      this.dustVz[i] *= damp;
       this.dustX[i] += this.dustVx[i] * dt;
       this.dustY[i] += this.dustVy[i] * dt;
       this.dustZ[i] += this.dustVz[i] * dt;
 
-      const t = this.dustAge[i] / this.dustMaxAge[i];
-      const grow = 0.65 + t * 1.55;
-      const shrink = t > 0.65 ? Math.max(0.05, (1 - t) / 0.35) : 1.0;
-      const sc = this.dustBaseScale[i] * grow * shrink;
+      const dx = this.dustX[i];
+      const dy = this.dustY[i];
+      const dz = this.dustZ[i];
 
-      TMP_VEC3_A.set(this.dustX[i], this.dustY[i], this.dustZ[i]);
-      TMP_QUAT.setFromAxisAngle(UNIT_UP, t * 1.4 + (i & 7));
-      TMP_VEC3_B.set(sc, sc * 0.88, sc);
+      // Camera-proximity culling: smoothly shrink any puff near the camera lens so FOV is NEVER blocked
+      const camDist = Math.hypot(dx - cameraPos.x, dy - cameraPos.y, dz - cameraPos.z);
+      const camFade = Math.min(1, Math.max(0, (camDist - 2.8) / 3.8));
+      if (camFade <= 0.03) continue;
+
+      const t = this.dustAge[i] / this.dustMaxAge[i];
+      const inv = 1 - t;
+      // Snappy pop-in & smooth comic shrink-out (never balloons into a giant wall)
+      const grow = 0.55 + (1 - inv * inv) * 0.85;
+      const shrink = t > 0.45 ? Math.max(0.02, (1 - t) / 0.55) : 1.0;
+      const sc = this.dustBaseScale[i] * grow * shrink * camFade;
+
+      TMP_VEC3_A.set(dx, dy, dz);
+      TMP_QUAT.setFromAxisAngle(UNIT_UP, t * 2.2 + (i & 7));
+      TMP_VEC3_B.set(sc, sc * 0.78, sc);
       TMP_MAT4.compose(TMP_VEC3_A, TMP_QUAT, TMP_VEC3_B);
       this.dustMesh.setMatrixAt(count, TMP_MAT4);
 
       TMP_COLOR.setHex(this.dustColor[i]);
       if (this.dustIsFireball[i] === 1) {
-        // Transition hot orange/gold fireball smoothly into rising dark charcoal smoke
-        TMP_COLOR.lerp(SMOKE_END_COLOR, Math.min(1, t * 1.35));
+        TMP_COLOR.lerp(SMOKE_END_COLOR, Math.min(1, t * 1.4));
       }
       this.dustMesh.setColorAt(count, TMP_COLOR);
       count += 1;
@@ -1069,6 +1212,54 @@ export class DestructionVfx {
     if (count > 0) {
       this.dustMesh.instanceMatrix.needsUpdate = true;
       if (this.dustMesh.instanceColor) this.dustMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private syncFire(dt: number, cameraPos: THREE.Vector3): void {
+    let count = 0;
+    const damp = Math.exp(-dt * 5.2);
+    for (let i = 0; i < MAX_FIRE; i++) {
+      if (this.fireActive[i] === 0) continue;
+      this.fireAge[i] += dt;
+      if (this.fireAge[i] >= this.fireMaxAge[i]) {
+        this.fireActive[i] = 0;
+        continue;
+      }
+
+      this.fireVx[i] *= damp;
+      this.fireVz[i] *= damp;
+      this.fireX[i] += this.fireVx[i] * dt;
+      this.fireY[i] += this.fireVy[i] * dt;
+      this.fireZ[i] += this.fireVz[i] * dt;
+
+      const fx = this.fireX[i];
+      const fy = this.fireY[i];
+      const fz = this.fireZ[i];
+      const camDist = Math.hypot(fx - cameraPos.x, fy - cameraPos.y, fz - cameraPos.z);
+      const camFade = Math.min(1, Math.max(0, (camDist - 2.4) / 3.2));
+      if (camFade <= 0.03) continue;
+
+      const t = this.fireAge[i] / this.fireMaxAge[i];
+      const inv = 1 - t;
+      const pop = 0.6 + (1 - inv * inv * inv) * 0.9;
+      const shrink = Math.max(0.02, inv * inv);
+      const sc = this.fireBaseScale[i] * pop * (0.35 + shrink * 0.65) * camFade;
+
+      TMP_VEC3_A.set(fx, fy, fz);
+      TMP_QUAT.setFromAxisAngle(UNIT_UP, t * 4.5 + i);
+      TMP_VEC3_B.set(sc, sc * 1.08, sc);
+      TMP_MAT4.compose(TMP_VEC3_A, TMP_QUAT, TMP_VEC3_B);
+      this.fireMesh.setMatrixAt(count, TMP_MAT4);
+
+      TMP_COLOR.setHex(this.fireColor[i]).lerp(FIRE_COOL_COLOR, Math.min(1, t * 1.2)).multiplyScalar(inv * camFade);
+      this.fireMesh.setColorAt(count, TMP_COLOR);
+      count += 1;
+    }
+
+    this.fireMesh.count = count;
+    if (count > 0) {
+      this.fireMesh.instanceMatrix.needsUpdate = true;
+      if (this.fireMesh.instanceColor) this.fireMesh.instanceColor.needsUpdate = true;
     }
   }
 

@@ -702,13 +702,6 @@ export class GameRenderer {
       frameDt,
       particleScale
     );
-    this.destructionVfx.update(
-      sim,
-      destructionEvents,
-      this.combinedActionEvents,
-      frameDt,
-      particleScale
-    );
 
     // Dynamic FOV kick during Dashes, Super Jumps, Slams & Overdrive
     const targetFov =
@@ -765,16 +758,26 @@ export class GameRenderer {
 
     this.shakeClock += frameDt;
     if (this.trauma > 0.001) {
-      this.trauma = Math.max(0, this.trauma - frameDt * 1.9);
+      this.trauma = Math.max(0, this.trauma - frameDt * 2.55);
     }
     const shake = this.trauma * this.trauma;
-    const shakeX = shake > 0.0005 ? Math.sin(this.shakeClock * 53.7) * 0.65 * shake : 0;
-    const shakeY = shake > 0.0005 ? Math.cos(this.shakeClock * 47.1) * 0.55 * shake : 0;
-    const shakeZ = shake > 0.0005 ? Math.sin(this.shakeClock * 61.3) * 0.65 * shake : 0;
+    const shakeX = shake > 0.0005 ? Math.sin(this.shakeClock * 68.3) * 0.58 * shake : 0;
+    const shakeY = shake > 0.0005 ? Math.cos(this.shakeClock * 59.1) * 0.48 * shake : 0;
+    const shakeZ = shake > 0.0005 ? Math.sin(this.shakeClock * 74.7) * 0.58 * shake : 0;
 
     this.camera.position.x += shakeX * 0.6;
     this.camera.position.y += shakeY * 0.6;
     this.camera.position.z += shakeZ * 0.6;
+
+    // Update destruction VFX after camera position is finalized so smoke/flash camera-proximity culling is exact
+    this.destructionVfx.update(
+      sim,
+      destructionEvents,
+      this.combinedActionEvents,
+      frameDt,
+      particleScale,
+      this.camera.position
+    );
 
     // Look slightly ahead of motion, up while climbing, down while plunging
     const leadBlend = 1 - Math.exp(-frameDt * 5);
