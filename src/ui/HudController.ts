@@ -1904,32 +1904,22 @@ export class HudController {
       if (ev.type === 'bounty_collapse') {
         sawCollapse = true;
         this.spawnPopup(
-          `+1,500 XP BOUNTY!${sim.state.mode === 'blitz' ? ' +12s' : ''}`,
+          '+1,500 XP BOUNTY!',
           ev.pos[0],
           ev.pos[1] + 3.5,
           ev.pos[2],
           'collapse'
         );
-        this.showStyleCallout('BOUNTY TOWER DEMOLISHED! +12s');
-        if (sim.state.mode === 'blitz') {
-          this.timeBonusTimer = 1.6;
-          this.timeBonusEl.textContent = '+20s!';
-          this.timeBonusEl.classList.add('visible');
-        }
+        this.showStyleCallout('BOUNTY TOWER DEMOLISHED! +1,500 XP');
       } else if (ev.type === 'building_collapse') {
         sawCollapse = true;
         this.spawnPopup(
-          `+${ev.power * 500} XP COLLAPSE!${sim.state.mode === 'blitz' ? ' +8s' : ''}`,
+          `+${ev.power * 500} XP COLLAPSE!`,
           ev.pos[0],
           ev.pos[1] + 2.5,
           ev.pos[2],
           'collapse'
         );
-        if (sim.state.mode === 'blitz') {
-          this.timeBonusTimer = 1.4;
-          this.timeBonusEl.textContent = `+${ev.power * 8}s`;
-          this.timeBonusEl.classList.add('visible');
-        }
       } else if (ev.type === 'hypernova') {
         this.showStyleCallout('HYPERNOVA OVERDRIVE!');
         this.spawnPopup('HYPERNOVA!', ev.pos[0], ev.pos[1] + 2.4, ev.pos[2], 'collapse');
@@ -2178,12 +2168,12 @@ export class HudController {
 
     if (sim.state.mode !== this.lastMode) {
       this.lastMode = sim.state.mode;
-      this.btnModeEl.textContent = sim.state.mode === 'blitz' ? 'BLITZ' : 'SANDBOX';
+      this.btnModeEl.textContent = sim.state.mode === 'blitz' ? 'EXIT BLITZ' : 'START 2M BLITZ';
       this.btnModeEl.classList.toggle('is-sandbox', sim.state.mode === 'sandbox');
     }
 
     const timerText =
-      sim.state.mode === 'blitz' ? formatTime(sim.state.timeRemaining) : 'FREE ROAM';
+      sim.state.mode === 'blitz' ? `BLITZ ${formatTime(sim.state.timeRemaining)}` : 'FREE ROAM';
     if (timerText !== this.lastTimerText) {
       this.lastTimerText = timerText;
       this.timerValueEl.textContent = timerText;
@@ -2230,6 +2220,7 @@ export class HudController {
     if (sim.state.runFinished !== this.lastRunFinished) {
       this.lastRunFinished = sim.state.runFinished;
       if (sim.state.runFinished) {
+        this.showStyleCallout("TIME'S UP — BLITZ COMPLETE!");
         this.openModal('summary', sim);
         if (!this.currentRunSubmitted) {
           void this.submitRun(sim);

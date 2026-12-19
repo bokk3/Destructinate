@@ -574,11 +574,17 @@ function main(): void {
     {
       onToggleMode: () => {
         if (pvp.inMatch) {
-          hud.showPublicToast('LEAVE PVP FOR SOLO BLITZ TIMER');
+          hud.showPublicToast('LEAVE PVP FOR SOLO 2M BLITZ');
           return;
         }
-        const nextMode: RunMode = sim.state.mode === 'blitz' ? 'sandbox' : 'blitz';
-        sim.setMode(nextMode);
+        if (sim.state.mode === 'blitz') {
+          sim.setMode('sandbox');
+          syncCareerIntoSim(true);
+          hud.showPublicToast('SWITCHED TO FREE ROAM SANDBOX');
+        } else {
+          startNewRun('blitz', makeFreshSeed());
+          hud.showPublicToast('2-MINUTE BLITZ STARTED — GO!');
+        }
       },
       onNewCity: () => {
         if (pvp.inMatch) {
@@ -696,7 +702,8 @@ function main(): void {
     sound.unlock();
     const targetMode = modeOverride ?? selectedWelcomeMode;
     if (targetMode === 'blitz') {
-      startNewRun('blitz', currentSeed);
+      startNewRun('blitz', makeFreshSeed());
+      hud.showPublicToast('2-MINUTE BLITZ STARTED — GO!');
       input.setModalOpen(hudModalOpen);
     } else if (targetMode === 'pvp') {
       input.setModalOpen(true);
@@ -833,7 +840,7 @@ function main(): void {
 
         tickCommands.length = 0;
         transport.drainCommands(tickCommands);
-        sim.step(tickCommands);
+        sim.step(tickCommands, welcomeOpen || hudModalOpen);
         transport.publishEvents(sim.events);
 
         if (pvp.inMatch) {

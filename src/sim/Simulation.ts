@@ -251,7 +251,7 @@ export class Simulation {
    * Advances deterministic simulation by one fixed 60Hz tick.
    * Zero heap allocations in the steady-state loop.
    */
-  step(commands: readonly PlayerCommand[]): void {
+  step(commands: readonly PlayerCommand[], pauseBlitzTimer = false): void {
     this.events.length = 0;
     this.actionEvents.length = 0;
     this.pvpHits.length = 0;
@@ -384,9 +384,6 @@ export class Simulation {
     if (p.buildingsCollapsed > prevBuildings) {
       const bonusBuildings = p.buildingsCollapsed - prevBuildings;
       this.awardXp(bonusBuildings * 500, bonusBuildings * 4);
-      if (this.state.mode === 'blitz' && !this.state.runFinished) {
-        this.state.timeRemaining += bonusBuildings * 8;
-      }
 
       let cx = p.pos[0];
       let cy = p.pos[1] + 5;
@@ -417,7 +414,7 @@ export class Simulation {
 
     this.debris.step(FIXED_DT);
 
-    if (this.state.mode === 'blitz' && !this.state.runFinished) {
+    if (this.state.mode === 'blitz' && !this.state.runFinished && !pauseBlitzTimer) {
       this.state.timeRemaining = Math.max(0, this.state.timeRemaining - FIXED_DT);
       if (this.state.timeRemaining === 0) {
         this.state.runFinished = true;
@@ -444,9 +441,6 @@ export class Simulation {
         this.awardXp(1500, 6);
         if (p.overdriveTimer <= 0) {
           p.overdrive = Math.min(100, p.overdrive + 30);
-        }
-        if (this.state.mode === 'blitz' && !this.state.runFinished) {
-          this.state.timeRemaining += 12;
         }
         this.actionEvents.push({
           type: 'bounty_collapse',
