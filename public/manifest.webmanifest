@@ -1,0 +1,30 @@
+{
+  "name": "DESTRUCTINATE — 3D Superhero City-Smasher",
+  "short_name": "DESTRUCTINATE",
+  "description": "60 FPS 3D WebGL2 Superhero City-Smasher with real-time modular skyscraper destruction, 2–4 player PvP arenas, 10 missions, and 20 achievements.",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#0b1426",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
