@@ -344,7 +344,7 @@ export class CityRenderer {
         if (debris.active[i] === 0) continue;
 
         const lifeRatio = 1 - debris.age[i] / debris.maxAge[i];
-        const fadeScale = lifeRatio < 0.25 ? Math.max(0.05, lifeRatio * 4) : 1.0;
+        const fadeScale = lifeRatio < 0.12 ? Math.max(0.05, lifeRatio / 0.12) : 1.0;
 
         TMP_VEC3_A.set(debris.posX[i], debris.posY[i], debris.posZ[i]);
         TMP_EULER.set(debris.rotX[i], debris.rotY[i], debris.rotZ[i]);

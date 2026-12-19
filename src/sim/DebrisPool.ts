@@ -112,16 +112,16 @@ export class DebrisPool {
     rng: Mulberry32,
     isCrackedChip = false
   ): void {
-    const crowded = this.activeCount > 920;
+    const crowded = this.activeCount > 1750;
 
     if (isCrackedChip) {
-      const count = crowded ? 1 : rng.nextInt(2, 4);
+      const count = crowded ? 2 : rng.nextInt(3, 5);
       const vKind =
         kind === CellKind.Glass || kind === CellKind.Billboard
           ? DebrisVisualKind.GlassShard
           : DebrisVisualKind.SolidChunk;
       for (let i = 0; i < count; i++) {
-        const s = rng.nextRange(0.11, 0.24);
+        const s = rng.nextRange(0.16, 0.34);
         this.spawn(
           vKind,
           cx + rng.nextRange(-0.6, 0.6),
@@ -140,7 +140,7 @@ export class DebrisPool {
           s * rng.nextRange(0.7, 1.3),
           s,
           i % 3 === 0 ? 0x94a3b8 : colorHex,
-          rng.nextRange(1.0, 1.7)
+          rng.nextRange(3.2, 5.4)
         );
       }
       return;
@@ -165,14 +165,14 @@ export class DebrisPool {
         1,
         1,
         colorHex,
-        3.2
+        9.5
       );
 
-      // Small flying bumper/glass/wheel fragments
-      const partCount = crowded ? 3 : 8;
+      // Flying bumper/glass/wheel fragments that scatter and linger on the street
+      const partCount = crowded ? 4 : 11;
       for (let i = 0; i < partCount; i++) {
-        const isGlassPart = i < 3;
-        const s = rng.nextRange(0.18, 0.34);
+        const isGlassPart = i < 4;
+        const s = rng.nextRange(0.24, 0.48);
         this.spawn(
           isGlassPart ? DebrisVisualKind.GlassShard : DebrisVisualKind.SolidChunk,
           cx + rng.nextRange(-1.0, 1.0),
@@ -189,9 +189,9 @@ export class DebrisPool {
           rng.nextRange(-18, 18),
           s,
           s * 0.8,
-          s * 1.2,
+          s * 1.25,
           isGlassPart ? 0x7dd3fc : i % 2 === 0 ? colorHex : 0x1e293b,
-          rng.nextRange(1.4, 2.3)
+          rng.nextRange(5.0, 8.2)
         );
       }
       return;
@@ -201,15 +201,16 @@ export class DebrisPool {
       const isBillboard = kind === CellKind.Billboard;
       const count = isBillboard
         ? crowded
-          ? 6
-          : rng.nextInt(14, 18)
+          ? 7
+          : rng.nextInt(15, 20)
         : crowded
-          ? 2
-          : rng.nextInt(5, 7);
+          ? 3
+          : rng.nextInt(6, 9);
       const spreadXZ = isBillboard ? 1.3 : 0.65;
       const spreadY = isBillboard ? 1.0 : 0.65;
       for (let i = 0; i < count; i++) {
-        const s = rng.nextRange(0.13, 0.34);
+        const isPane = i < 2;
+        const s = isPane ? rng.nextRange(0.32, 0.54) : rng.nextRange(0.16, 0.34);
         const shardColor =
           i % 4 === 0 ? 0xffffff : i % 3 === 0 ? 0xbae6fd : colorHex;
         this.spawn(
@@ -223,43 +224,43 @@ export class DebrisPool {
           rng.nextRange(0, 6.28),
           rng.nextRange(0, 6.28),
           rng.nextRange(0, 6.28),
-          rng.nextRange(-26, 26),
-          rng.nextRange(-26, 26),
-          rng.nextRange(-26, 26),
-          s * rng.nextRange(0.7, 1.3),
-          s,
-          s * rng.nextRange(0.6, 1.2),
+          rng.nextRange(-24, 24),
+          rng.nextRange(-24, 24),
+          rng.nextRange(-24, 24),
+          s * rng.nextRange(0.75, 1.4),
+          s * (isPane ? 0.55 : 0.9),
+          s * rng.nextRange(0.65, 1.3),
           shardColor,
-          rng.nextRange(1.05, 1.75)
+          isPane ? rng.nextRange(5.0, 8.0) : rng.nextRange(3.2, 5.8)
         );
       }
       return;
     }
 
-    // Multi-scale structural & prop shatter tuned for 1.5m sub-cubes + full street props
+    // Multi-scale structural rubble & prop remnants that settle into real street debris piles
     const isStructuralSubCube =
       kind === CellKind.Wall || kind === CellKind.Pillar || kind === CellKind.Roof;
     const totalChunks = isStructuralSubCube
       ? crowded
-        ? 2
-        : rng.nextInt(4, 6)
+        ? 3
+        : rng.nextInt(5, 8)
       : crowded
-        ? 4
-        : rng.nextInt(9, 13);
-    const spawnRange = isStructuralSubCube ? 0.65 : 1.15;
+        ? 5
+        : rng.nextInt(10, 15);
+    const spawnRange = isStructuralSubCube ? 0.68 : 1.15;
 
     for (let i = 0; i < totalChunks; i++) {
-      const isMedium = i < (isStructuralSubCube ? 1 : 3);
+      const isSlab = i < (isStructuralSubCube ? 2 : 4);
       const baseS = isStructuralSubCube
-        ? isMedium
-          ? rng.nextRange(0.26, 0.42)
-          : rng.nextRange(0.11, 0.24)
-        : isMedium
-          ? rng.nextRange(0.32, 0.5)
-          : rng.nextRange(0.13, 0.28);
-      const sx = baseS * rng.nextRange(0.75, 1.35);
-      const sy = baseS * rng.nextRange(0.65, 1.2);
-      const sz = baseS * rng.nextRange(0.75, 1.35);
+        ? isSlab
+          ? rng.nextRange(0.42, 0.72)
+          : rng.nextRange(0.18, 0.36)
+        : isSlab
+          ? rng.nextRange(0.46, 0.78)
+          : rng.nextRange(0.2, 0.38);
+      const sx = baseS * rng.nextRange(0.78, 1.42);
+      const sy = baseS * rng.nextRange(0.55, 1.15);
+      const sz = baseS * rng.nextRange(0.78, 1.42);
 
       let chunkColor = colorHex;
       if (kind === CellKind.Tree) {
@@ -268,31 +269,31 @@ export class DebrisPool {
         chunkColor = i % 3 === 0 ? 0xe2e8f0 : 0xef4444;
       } else if (kind === CellKind.Generator) {
         chunkColor = i % 3 === 0 ? 0xfacc15 : i % 2 === 0 ? 0xff3b30 : 0x1e293b;
-      } else if (!isMedium && i % 3 === 0) {
+      } else if (!isSlab && i % 3 === 0) {
         // Inner concrete aggregate / rebar dark gray accent
         chunkColor = i % 6 === 0 ? 0x475569 : 0xcbd5e1;
       }
 
-      const speedBoost = isMedium ? 0.92 : 1.35;
+      const speedBoost = isSlab ? 0.85 : 1.32;
       this.spawn(
         DebrisVisualKind.SolidChunk,
         cx + rng.nextRange(-spawnRange, spawnRange),
         cy + rng.nextRange(-spawnRange, spawnRange),
         cz + rng.nextRange(-spawnRange, spawnRange),
-        impulseX * rng.nextRange(0.55, 1.25) * speedBoost + rng.nextRange(-11, 11),
-        Math.max(3.2, impulseY * 0.85 + rng.nextRange(4, 15)),
-        impulseZ * rng.nextRange(0.55, 1.25) * speedBoost + rng.nextRange(-11, 11),
+        impulseX * rng.nextRange(0.5, 1.2) * speedBoost + rng.nextRange(-10, 10),
+        Math.max(3.0, impulseY * 0.82 + rng.nextRange(3.5, 14)),
+        impulseZ * rng.nextRange(0.5, 1.2) * speedBoost + rng.nextRange(-10, 10),
         rng.nextRange(0, 6.28),
         rng.nextRange(0, 6.28),
         rng.nextRange(0, 6.28),
-        rng.nextRange(-22, 22),
-        rng.nextRange(-22, 22),
-        rng.nextRange(-22, 22),
+        rng.nextRange(-20, 20),
+        rng.nextRange(-20, 20),
+        rng.nextRange(-20, 20),
         sx,
         sy,
         sz,
         chunkColor,
-        isMedium ? rng.nextRange(1.4, 2.15) : rng.nextRange(0.95, 1.65)
+        isSlab ? rng.nextRange(6.5, 11.0) : rng.nextRange(3.8, 6.8)
       );
     }
   }
@@ -339,26 +340,27 @@ export class DebrisPool {
 
       if (ny < floorY) {
         ny = floorY;
-        if (this.velY[i] < -1.2) {
+        if (this.velY[i] < -1.4) {
           const restitution =
             vKind === DebrisVisualKind.CarBody
-              ? 0.42
+              ? 0.36
               : vKind === DebrisVisualKind.SolidChunk
-                ? 0.38
-                : 0.28;
+                ? 0.32
+                : 0.24;
           this.velY[i] = -this.velY[i] * restitution;
-          this.velX[i] *= 0.82;
-          this.velZ[i] *= 0.82;
-          this.angVelX[i] *= 0.8;
-          this.angVelY[i] *= 0.84;
-          this.angVelZ[i] *= 0.8;
+          this.velX[i] *= 0.72;
+          this.velZ[i] *= 0.72;
+          this.angVelX[i] *= 0.65;
+          this.angVelY[i] *= 0.72;
+          this.angVelZ[i] *= 0.65;
         } else {
+          // Settle cleanly into resting rubble on the street
           this.velY[i] = 0;
-          this.velX[i] *= 0.88;
-          this.velZ[i] *= 0.88;
-          this.angVelX[i] *= 0.78;
-          this.angVelY[i] *= 0.78;
-          this.angVelZ[i] *= 0.78;
+          this.velX[i] *= 0.78;
+          this.velZ[i] *= 0.78;
+          this.angVelX[i] *= 0.62;
+          this.angVelY[i] *= 0.62;
+          this.angVelZ[i] *= 0.62;
         }
       }
 
